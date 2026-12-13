@@ -26,6 +26,7 @@ pub struct Config {
     #[serde(default = "default_main_agents")]
     pub max_main_agents: usize,
     pub providers: Vec<Provider>,
+    #[serde(default)]
     pub agents: Vec<Agent>,
     pub verify: Option<Verify>,
     pub openai_worker: Option<ApiWorker>,
