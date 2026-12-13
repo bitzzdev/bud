@@ -129,6 +129,18 @@ pub async fn presets(app: &App) -> Result<Vec<Provider>, tokio_postgres::Error> 
             "https://integrate.api.nvidia.com/v1",
             "NVIDIA_API_KEY",
         ),
+        (
+            "groq",
+            "Groq",
+            "https://api.groq.com/openai/v1",
+            "GROQ_API_KEY",
+        ),
+        (
+            "cerebras",
+            "Cerebras",
+            "https://api.cerebras.ai/v1",
+            "CEREBRAS_API_KEY",
+        ),
     ] {
         if !providers.iter().any(|provider| provider.id == id) {
             providers.push(Provider {
@@ -191,7 +203,7 @@ pub async fn create_provider(
 pub async fn effort_format(app: &App, id: &str) -> Result<String, tokio_postgres::Error> {
     Ok(match id {
         "openrouter" | "kilo" => "router".into(),
-        "openai" => "standard".into(),
+        "openai" | "groq" | "cerebras" => "standard".into(),
         "nvidia" => "thinking".into(),
         _ => app
             .db

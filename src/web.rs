@@ -1,5 +1,6 @@
 use crate::{
-    App, agents, artifact::Artifact, command_review, db, provider, settings, skill_sources, skills,
+    App, agents, artifact::Artifact, command_review, db, provider, push, settings, skill_sources,
+    skills,
 };
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use axum::{
@@ -67,6 +68,7 @@ struct Web {
     terminals: Arc<tokio::sync::Semaphore>,
     dashboard: bool,
     tui: bool,
+    push: Option<push::Push>,
 }
 
 pub async fn initialize(app: &App) -> Result<(), tokio_postgres::Error> {
@@ -85,6 +87,7 @@ pub async fn serve(
         return Err("Use hash-password to generate an Argon2id hash".into());
     }
     initialize(&app).await?;
+    let push = app.push.clone();
     let state = Web {
         app,
         password_hash: password.into(),
@@ -92,6 +95,7 @@ pub async fn serve(
         terminals: Arc::new(tokio::sync::Semaphore::new(8)),
         dashboard,
         tui,
+        push,
     };
     let router = Router::new()
         .route("/capabilities", get(capabilities))
@@ -218,6 +222,9 @@ pub async fn serve(
         .route("/api/workspaces", get(workspaces))
         .route("/api/inbox", get(inbox))
         .route("/api/inbox/{id}/read", post(mark_notification_read))
+        .route("/api/push/public-key", get(push_public_key))
+        .route("/api/push/subscribe", post(push_subscribe))
+        .route("/api/push/unsubscribe", post(push_unsubscribe))
         .route(
             "/api/command-review",
             get(review_status).post(set_review_status),
@@ -1303,6 +1310,56 @@ async fn mark_notification_read(State(web): State<Web>, Path(id): Path<i64>) -> 
         return Err(error(StatusCode::NOT_FOUND, "Notification not found"));
     }
     Ok(Json(json!({"updated":true})))
+}
+
+#[derive(Deserialize)]
+struct PushSubscribe {
+    endpoint: String,
+    #[serde(default)]
+    p256dh: String,
+    #[serde(default)]
+    auth: String,
+}
+
+async fn push_public_key(State(web): State<Web>) -> Api {
+    let public_key = web
+        .app
+        .push
+        .as_ref()
+        .map(|push| push.public_key())
+        .unwrap_or_default();
+    Ok(Json(json!({"public_key": public_key})))
+}
+
+async fn push_subscribe(State(web): State<Web>, Json(input): Json<PushSubscribe>) -> Api {
+    if let Some(push) = web.push.as_ref() {
+        match push
+            .subscribe(&input.endpoint, &input.p256dh, &input.auth)
+            .await
+        {
+            Ok(()) => Ok(Json(json!({"saved": true}))),
+            Err(message) => Err(invalid(&message)),
+        }
+    } else {
+        Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Push is not configured",
+        ))
+    }
+}
+
+async fn push_unsubscribe(State(web): State<Web>, Json(input): Json<PushSubscribe>) -> Api {
+    if let Some(push) = web.push.as_ref() {
+        match push.unsubscribe(&input.endpoint).await {
+            Ok(()) => Ok(Json(json!({"removed": true}))),
+            Err(message) => Err(invalid(&message)),
+        }
+    } else {
+        Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Push is not configured",
+        ))
+    }
 }
 
 async fn agent_runtime_permissions(State(web): State<Web>, Path(id): Path<String>) -> Api {

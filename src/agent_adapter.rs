@@ -250,8 +250,7 @@ async fn stream_codex_events(
                         )
                         .await
                         .map_err(|_| "Could not pause the run for approval")?;
-                        db::notification(
-                            &app.db,
+                        app.notify(
                             run_id,
                             "needs_approval",
                             "The agent is waiting for your approval of a tool action. Approve, decline, or cancel to continue.",
@@ -489,8 +488,7 @@ async fn stream_open_code_events(
                         )
                         .await
                         .map_err(|_| "Could not pause the run for approval")?;
-                        db::notification(
-                            &app.db,
+                        app.notify(
                             run_id,
                             "needs_approval",
                             "The agent is waiting for your approval of a tool action. Approve, decline, or cancel to continue.",

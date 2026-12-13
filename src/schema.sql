@@ -188,3 +188,11 @@ CREATE INDEX IF NOT EXISTS notifications_run_id ON notifications(run_id, id DESC
 CREATE INDEX IF NOT EXISTS notifications_unread ON notifications(read, created_at DESC);
 
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS agent text NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id text PRIMARY KEY,
+    endpoint text NOT NULL UNIQUE,
+    p256dh text NOT NULL,
+    auth text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);

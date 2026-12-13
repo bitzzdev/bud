@@ -71,3 +71,29 @@ key_env = "OPENROUTER_API_KEY"
 # key_env = "OPENCODE_API_KEY"
 # model = "o4-mini"
 
+
+# Providers below are OpenAI-compatible (chat/completions, SSE streaming) and can
+# be used as the coordinator model or the OpenAI-compatible API worker. Add them
+# as [[providers]] entries or through the Web UI settings.
+#
+# [[providers]]
+# id = "nvidia"
+# name = "NVIDIA NIM"
+# base = "https://integrate.api.nvidia.com/v1"
+# key_env = "NVIDIA_API_KEY"
+#
+# [[providers]]
+# id = "groq"
+# name = "Groq"
+# base = "https://api.groq.com/openai/v1"
+# key_env = "GROQ_API_KEY"
+#
+# [[providers]]
+# id = "cerebras"
+# name = "Cerebras"
+# base = "https://api.cerebras.ai/v1"
+# key_env = "CEREBRAS_API_KEY"
+#
+# Google Gemini uses a different API (generateContent, its own streaming format)
+# and is not OpenAI-compatible. It is not yet supported as a coordinator provider.
+# A provider-specific adapter would be needed before Gemini can be configured here.

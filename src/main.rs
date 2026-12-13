@@ -8,6 +8,7 @@ mod config;
 mod db;
 mod native;
 mod provider;
+mod push;
 mod settings;
 mod skill_sources;
 mod skills;
@@ -22,6 +23,7 @@ struct App {
     config: Config,
     db: tokio_postgres::Client,
     http: reqwest::Client,
+    push: Option<push::Push>,
 }
 
 #[tokio::main]
@@ -80,10 +82,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("BUD dashboard: {}", config.origin);
         return Ok(());
     }
+    let db = db::connect().await?;
+    let push = push::Push::new(http.clone()).await.ok();
     let app = Arc::new(App {
         config,
-        db: db::connect().await?,
+        db,
         http,
+        push,
     });
     match role.as_str() {
         "web" => web::serve(app, true, false).await,
@@ -125,4 +130,16 @@ async fn shutdown() -> std::io::Result<()> {
 #[cfg(not(unix))]
 async fn shutdown() -> std::io::Result<()> {
     tokio::signal::ctrl_c().await
+}
+
+impl App {
+    pub async fn notify(&self, run_id: &str, kind: &str, body: &str) -> Result<(), String> {
+        db::notification(&self.db, run_id, kind, body)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(push) = &self.push {
+            let _ = push.send(run_id, kind, body).await;
+        }
+        Ok(())
+    }
 }

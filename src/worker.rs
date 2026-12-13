@@ -447,8 +447,7 @@ async fn delegate(app: &App, run: &Run, task: Option<Value>) -> Result<(), Strin
                         None,
                     )
                     .await?;
-                    db::notification(
-                        &app.db,
+                    app.notify(
                         &run.id,
                         "needs_approval",
                         "The agent run is paused. Approve, decline, or cancel to continue.",
@@ -494,8 +493,7 @@ async fn delegate(app: &App, run: &Run, task: Option<Value>) -> Result<(), Strin
                         None,
                     )
                     .await?;
-                    db::notification(
-                        &app.db,
+                    app.notify(
                         &run.id,
                         "needs_approval",
                         "The agent run is paused. Approve, decline, or cancel to continue.",
@@ -575,8 +573,7 @@ async fn delegate(app: &App, run: &Run, task: Option<Value>) -> Result<(), Strin
         ),
     };
     change(app, &run.id, "working", "completed", kind, body, None).await?;
-    db::notification(
-        &app.db,
+    app.notify(
         &run.id,
         "work_finished",
         "The agent run completed. Review the outcome and reply to continue.",
@@ -648,8 +645,7 @@ STDERR:
             bounded(&log, 8000)
         );
         write_event(app, &run.id, "test_fail", &body).await?;
-        db::notification(
-            &app.db,
+        app.notify(
             &run.id,
             "test_failed",
             "Workspace verification tests failed. Review the test output and reply to continue.",
