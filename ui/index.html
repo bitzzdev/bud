@@ -83,6 +83,7 @@
                 <label>Room<input id="run-room" list="known-rooms" maxlength="80" placeholder="General"></label>
                 <datalist id="known-rooms"></datalist>
                 <label id="project-field" hidden>VPS project path<input id="project" maxlength="512" placeholder="/home/dev/my-app"></label>
+                <label id="agent-field" hidden>Agent<select id="run-agent"><option value="">None (chat)</option></select></label>
                 <button id="browse-workspace" class="secondary" type="button">Browse VPS</button>
               </div>
               <details id="runtime-skill-picker" hidden>
@@ -280,5 +281,11 @@
     </div>
   </form>
 </dialog>
+<dialog id="inbox-dialog" class="workspace-dialog" aria-labelledby="inbox-title">
+  <header><h2 id="inbox-title">Inbox</h2><button type="button" class="secondary" data-close="inbox-dialog">Close</button></header>
+  <div id="inbox-list" role="listbox" aria-label="Notifications"></div>
+  <p id="inbox-empty" hidden>No notifications.</p>
+</dialog>
+
 </body>
 </html>

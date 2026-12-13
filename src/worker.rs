@@ -1,27 +1,28 @@
 use crate::{
-    App, artifact::Artifact, config::Codex, db, native, provider, settings, skill_sources,
+    App,
+    agent_adapter::{AgentConfig, AgentKind, AgentOutcome, run_agent},
+    artifact::Artifact,
+    config::Verify,
+    db, native, provider, settings, skill_sources,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::Arc,
     time::Duration,
 };
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::Command,
-    time::{sleep, timeout},
-};
+use tokio::{process::Command, time::sleep};
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Adapter {
     Bud,
     AgentRuntime,
-    Codex,
+    #[serde(alias = "codex")]
+    CodexAppServer,
+    OpenCodeServer,
     Openai,
 }
 
@@ -32,14 +33,15 @@ struct Task {
     instruction: String,
 }
 
-struct Run {
-    id: String,
-    provider: String,
-    model: String,
-    prompt: String,
-    project: String,
-    room: String,
-    artifact: Option<Artifact>,
+pub struct Run {
+    pub id: String,
+    pub provider: String,
+    pub model: String,
+    pub prompt: String,
+    pub project: String,
+    pub room: String,
+    pub artifact: Option<Artifact>,
+    pub agent: String,
 }
 
 pub async fn serve(app: Arc<App>) -> Result<(), Box<dyn std::error::Error>> {
@@ -139,12 +141,12 @@ async fn claim(
             "WITH claimed AS (
                 UPDATE runs SET status=CASE WHEN status='queued' THEN 'planning' ELSE 'working' END
                 WHERE id=$1 AND status IN ('queued','delegated')
-                RETURNING id,status,provider,model,prompt,task,project,artifact,room
+                RETURNING id,status,provider,model,prompt,task,project,artifact,room,agent
              ), logged AS (
                 INSERT INTO events (run_id,kind,body) SELECT id,status,
                     CASE WHEN status='planning' THEN 'Commander is planning the run' ELSE 'Worker started' END FROM claimed
              )
-             SELECT id,status,provider,model,prompt,task,project,artifact,room FROM claimed", &[&id]
+             SELECT id,status,provider,model,prompt,task,project,artifact,room,agent FROM claimed", &[&id]
         ).await?;
         if let Some(row) = row {
             return Ok(Some((row, project)));
@@ -164,6 +166,7 @@ async fn handle_run(app: &App, row: tokio_postgres::Row) -> db::Result<()> {
         artifact: row
             .get::<_, Option<Value>>(7)
             .and_then(|value| serde_json::from_value(value).ok()),
+        agent: row.get(9),
     };
     let status: String = row.get(1);
     let task: Option<Value> = row.get(5);
@@ -236,6 +239,49 @@ fn bounded(value: &str, limit: usize) -> String {
 
 async fn plan(app: &App, run: &Run) -> Result<(), String> {
     let id = &run.id;
+    // Orchestrated external coding agents take precedence over the native worker.
+    if matches!(run.agent.as_str(), "codex_app_server" | "open_code_server") {
+        let project = app.config.approved_project(&run.project)?;
+        let task = Task {
+            worker: match run.agent.as_str() {
+                "codex_app_server" => Adapter::CodexAppServer,
+                _ => Adapter::OpenCodeServer,
+            },
+            instruction: run.prompt.clone(),
+        };
+        if project.is_some()
+            && run.artifact.is_none()
+            && db::auto_approve(&app.db)
+                .await
+                .map_err(|_| "Could not read project approval policy")?
+        {
+            return change(
+                app,
+                id,
+                "planning",
+                "delegated",
+                "approved",
+                "Orchestrated agent run approved.",
+                Some(json!(task)),
+            )
+            .await;
+        }
+        let message = if project.is_some() {
+            "The selected agent will work in the approved project after approval."
+        } else {
+            "The selected agent will work in a fresh workspace after approval. Select a VPS project in a new run to work on existing files."
+        };
+        return change(
+            app,
+            id,
+            "planning",
+            "waiting_approval",
+            "delegation",
+            message,
+            Some(json!(task)),
+        )
+        .await;
+    }
     let use_agent_runtime =
         run.artifact.is_none() && crate::agent_runtime::project(app, &run.project)?.is_some();
     if app.config.native.is_some() || use_agent_runtime {
@@ -386,13 +432,99 @@ async fn delegate(app: &App, run: &Run, task: Option<Value>) -> Result<(), Strin
     }
     let result = match task.worker {
         Adapter::Bud | Adapter::AgentRuntime => unreachable!(),
-        Adapter::Codex => {
-            let config = app
-                .config
-                .codex
-                .as_ref()
-                .ok_or("Codex worker is unavailable")?;
-            codex(app, run, config, &task.instruction).await?
+        Adapter::CodexAppServer => {
+            let config = agent_config(app, "codex_app_server")?;
+            let answer = match run_agent(app, run, &config, &task.instruction).await? {
+                AgentOutcome::Completed(answer) => answer,
+                AgentOutcome::Paused => {
+                    change(
+                        app,
+                        &run.id,
+                        "working",
+                        "paused",
+                        "paused",
+                        "The agent run is paused.",
+                        None,
+                    )
+                    .await?;
+                    db::notification(
+                        &app.db,
+                        &run.id,
+                        "needs_approval",
+                        "The agent run is paused. Approve, decline, or cancel to continue.",
+                    )
+                    .await
+                    .map_err(|_| "Could not record pause notification".to_string())?;
+                    return Ok(());
+                }
+                AgentOutcome::Failed(message) => return Err(message),
+            };
+            if let Some(verify) = &app.config.verify
+                && !run.project.is_empty()
+            {
+                let passed = run_verification(app, run, verify).await?;
+                if !passed {
+                    change(
+                        app,
+                        &run.id,
+                        "working",
+                        "failed",
+                        "test_fail",
+                        "Verification tests failed. Review the test output before resubmitting.",
+                        None,
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            }
+            answer
+        }
+        Adapter::OpenCodeServer => {
+            let config = agent_config(app, "open_code_server")?;
+            let answer = match run_agent(app, run, &config, &task.instruction).await? {
+                AgentOutcome::Completed(answer) => answer,
+                AgentOutcome::Paused => {
+                    change(
+                        app,
+                        &run.id,
+                        "working",
+                        "paused",
+                        "paused",
+                        "The agent run is paused.",
+                        None,
+                    )
+                    .await?;
+                    db::notification(
+                        &app.db,
+                        &run.id,
+                        "needs_approval",
+                        "The agent run is paused. Approve, decline, or cancel to continue.",
+                    )
+                    .await
+                    .map_err(|_| "Could not record pause notification".to_string())?;
+                    return Ok(());
+                }
+                AgentOutcome::Failed(message) => return Err(message),
+            };
+            if let Some(verify) = &app.config.verify
+                && !run.project.is_empty()
+            {
+                let passed = run_verification(app, run, verify).await?;
+                if !passed {
+                    change(
+                        app,
+                        &run.id,
+                        "working",
+                        "failed",
+                        "test_fail",
+                        "Verification tests failed. Review the test output before resubmitting.",
+                        None,
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            }
+            answer
         }
         Adapter::Openai => {
             let (provider_id, model) = settings::worker(app)
@@ -442,7 +574,16 @@ async fn delegate(app: &App, run: &Run, task: Option<Value>) -> Result<(), Strin
             "The worker finished. The commander summary was unavailable, and the worker result is recorded above.",
         ),
     };
-    change(app, &run.id, "working", "completed", kind, body, None).await
+    change(app, &run.id, "working", "completed", kind, body, None).await?;
+    db::notification(
+        &app.db,
+        &run.id,
+        "work_finished",
+        "The agent run completed. Review the outcome and reply to continue.",
+    )
+    .await
+    .map_err(|_| "Could not record work-finished notification".to_string())?;
+    Ok(())
 }
 
 async fn change(
@@ -466,272 +607,102 @@ async fn write_event(app: &App, id: &str, kind: &str, body: &str) -> Result<(), 
         .map_err(|_| "Could not persist worker activity".into())
 }
 
-struct ProcessGroup(Option<u32>);
-impl Drop for ProcessGroup {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.0 {
-            use nix::{
-                sys::signal::{Signal, killpg},
-                unistd::Pid,
-            };
-            let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGKILL);
-        }
+async fn run_verification(
+    app: &App,
+    run: &crate::worker::Run,
+    verify: &Verify,
+) -> Result<bool, String> {
+    if run.project.is_empty() {
+        return Ok(true);
     }
-}
-
-async fn codex(app: &App, run: &Run, codex: &Codex, instruction: &str) -> Result<String, String> {
-    let workspace = app.config.workspace_root.join(&run.id);
-    let project = app.config.approved_project(&run.project)?;
-    let instruction = match &project {
-        Some(_) => format!("The approved VPS project is available read-only at /project. Copy the files you need to /workspace for edits and tests.
-
-{instruction}"),
-        None => instruction.to_owned(),
-    };
-    tokio::fs::create_dir_all(&app.config.workspace_root)
-        .await
-        .map_err(|_| "Workspace root unavailable")?;
-    tokio::fs::create_dir(&workspace)
-        .await
-        .map_err(|_| "Could not create a new isolated workspace")?;
-    let instruction = if let Some(artifact) = &run.artifact {
-        write_event(
-            app,
-            &run.id,
-            "progress",
-            "BUD is downloading the approved artifact and verifying its checksum.",
-        )
-        .await?;
-        timeout(
-            Duration::from_secs(120),
-            artifact.stage(&app.http, &workspace),
-        )
-        .await
-        .map_err(|_| "Artifact download timed out")??;
-        write_event(
-            app,
-            &run.id,
-            "progress",
-            "BUD verified the artifact. It is staged in the isolated workspace.",
-        )
-        .await?;
-        format!("The owner-approved executable is at /workspace/artifact. Test it within this workspace.
-
-{instruction}")
-    } else {
-        instruction
-    };
-    let mut process = Command::new(&codex.bubblewrap);
-    process.args([
-        "--unshare-pid",
-        "--unshare-uts",
-        "--unshare-ipc",
-        "--die-with-parent",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
-        "--tmpfs",
-        "/tmp",
-        "--dir",
-        "/home/worker",
-    ]);
-    for path in [
-        "/usr",
-        "/bin",
-        "/sbin",
-        "/lib",
-        "/lib64",
-        "/etc/ssl",
-        "/etc/resolv.conf",
-        "/etc/hosts",
-        "/etc/nsswitch.conf",
-        "/etc/passwd",
-        "/etc/group",
-        "/etc/ld.so.cache",
-    ] {
-        process.args(["--ro-bind-try", path, path]);
-    }
-    if let Some(project) = project {
-        process.arg("--ro-bind").arg(project).arg("/project");
-    }
-    process
-        .arg("--ro-bind")
-        .arg(&codex.binary)
-        .arg("/codex-exec")
-        .arg("--bind")
-        .arg(&codex.codex_home)
-        .arg("/codex-home")
-        .arg("--bind")
-        .arg(&workspace)
-        .arg("/workspace")
-        .args(["--chdir", "/workspace", "--"]);
-    if codex.desktop {
-        process.args([
-            "/usr/bin/xvfb-run",
-            "-a",
-            "--server-args=-screen 0 1440x900x24 -nolisten tcp",
-        ]);
-    }
-    process.arg("/codex-exec");
-    process
-        .args([
-            "-a",
-            "never",
-            "exec",
-            "--sandbox",
-            "workspace-write",
-            "--json",
-            "--ephemeral",
-            "--ignore-user-config",
-            "--ignore-rules",
-            "--skip-git-repo-check",
-            "-c",
-            "sandbox_workspace_write.network_access=false",
-            "-c",
-            "shell_environment_policy.inherit=none",
-            "-c",
-            "shell_environment_policy.exclude=[\"*KEY*\",\"*TOKEN*\",\"*SECRET*\",\"*PASSWORD*\"]",
-            "-",
-        ])
-        .current_dir(&workspace)
-        .env_clear()
-        .env("HOME", "/home/worker")
-        .env("CODEX_HOME", "/codex-home")
-        .env("PATH", &codex.path)
-        .env("LANG", "C.UTF-8")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    process.process_group(0);
     write_event(
         app,
         &run.id,
-        "worker",
-        "Codex CLI started in a separate filesystem and process namespace, with shell network access disabled",
+        "test_start",
+        "Running workspace verification tests",
     )
     .await?;
-    let mut child = process
-        .spawn()
-        .map_err(|_| "Could not launch Bubblewrap for the configured Codex worker")?;
-    let mut group = ProcessGroup(child.id());
-    let mut stdin = child.stdin.take().ok_or("Worker stdin unavailable")?;
-    let stdout = child.stdout.take().ok_or("Worker stdout unavailable")?;
-    timeout(Duration::from_secs(900), async {
-        stdin
-            .write_all(instruction.as_bytes())
-            .await
-            .map_err(|_| "Could not send the worker task")?;
-        drop(stdin);
-        let answer = codex_output(app, &run.id, stdout).await?;
-        let status = child
-            .wait()
-            .await
-            .map_err(|_| "Could not get worker status")?;
-        group.0 = None;
-        if !status.success() {
-            return Err(format!(
-                "Codex or its sandbox exited with status {}",
-                status
-                    .code()
-                    .map_or_else(|| "unknown".into(), |code| code.to_string())
-            ));
-        }
-        if answer.trim().is_empty() {
-            return Err("Codex completed without a final response".into());
-        }
-        write_event(
-            app,
+    let mut command = Command::new(&verify.command[0]);
+    command.args(&verify.command[1..]).current_dir(&run.project);
+    let output = command
+        .output()
+        .await
+        .map_err(|_| "Could not start verification command")?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let log = format!(
+        "exit code: {}
+STDOUT:
+{stdout}
+STDERR:
+{stderr}",
+        output.status.code().unwrap_or(-1)
+    );
+    if output.status.success() {
+        write_event(app, &run.id, "test_pass", "Verification tests passed.").await?;
+        Ok(true)
+    } else {
+        let body = format!(
+            "Verification tests failed.
+{}",
+            bounded(&log, 8000)
+        );
+        write_event(app, &run.id, "test_fail", &body).await?;
+        db::notification(
+            &app.db,
             &run.id,
-            "workspace",
-            workspace
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(&run.id),
+            "test_failed",
+            "Workspace verification tests failed. Review the test output and reply to continue.",
         )
-        .await?;
-        Ok(answer)
-    })
-    .await
-    .map_err(|_| "Codex exceeded its 15 minute time limit")?
+        .await
+        .map_err(|_| "Could not record test failure notification".to_string())?;
+        Ok(false)
+    }
 }
 
-async fn codex_output(
-    app: &App,
-    id: &str,
-    stdout: tokio::process::ChildStdout,
-) -> Result<String, String> {
-    let mut reader = BufReader::new(stdout);
-    let mut answer = String::new();
-    let mut event_count = 0;
-    let mut line = Vec::new();
-    loop {
-        let input = reader
-            .fill_buf()
-            .await
-            .map_err(|_| "Could not read Codex event stream")?;
-        if input.is_empty() {
-            break;
-        }
-        let end = input.iter().position(|&byte| byte == b'\n');
-        let size = end.map_or(input.len(), |index| index + 1);
-        if line.len() + size > 1_048_576 {
-            return Err("Codex produced an oversized event".into());
-        }
-        line.extend_from_slice(&input[..size]);
-        reader.consume(size);
-        if end.is_none() {
-            continue;
-        }
-        let parsed = serde_json::from_slice::<Value>(&line);
-        line.clear();
-        let Ok(event) = parsed else {
-            continue;
-        };
-        let item = &event["item"];
-        let event_type = event["type"].as_str();
-        let item_type = item["type"].as_str();
-        match (event_type, item_type) {
-            (Some("item.completed"), Some("agent_message")) => {
-                if let Some(text) = item["text"].as_str() {
-                    answer = bounded(text, 24_000);
-                    if event_count < 400 {
-                        write_event(app, id, "progress", &answer).await?;
-                        event_count += 1;
-                    }
-                }
-            }
-            (Some("item.started"), Some("command_execution")) if event_count < 400 => {
-                let command = item["command"].as_str().unwrap_or("Command started");
-                write_event(app, id, "command", &bounded(command, 4000)).await?;
-                event_count += 1;
-            }
-            (Some("item.completed"), Some("command_execution")) if event_count < 400 => {
-                let output = item["aggregated_output"].as_str().unwrap_or_default();
-                let exit = &item["exit_code"];
-                write_event(
-                    app,
-                    id,
-                    "command_output",
-                    &format!("Exit {exit}\n{}", bounded(output, 8000)),
-                )
-                .await?;
-                event_count += 1;
-                if event_count == 400 {
-                    write_event(
-                        app,
-                        id,
-                        "worker",
-                        "Command activity limit reached for this run",
-                    )
-                    .await?;
-                }
-            }
-            _ => {}
-        }
+/// Returns the server-side configuration for an external coding agent kind.
+/// API keys are read from environment variables and never logged.
+fn agent_config(app: &App, kind: &str) -> Result<AgentConfig, String> {
+    let agent = app
+        .config
+        .agents
+        .iter()
+        .find(|item| item.kind == kind)
+        .ok_or_else(|| format!("Agent {kind} is not configured in desk.toml"))?;
+    let adapter_kind = match agent.kind.as_str() {
+        "codex_app_server" => AgentKind::CodexAppServer,
+        "open_code_server" => AgentKind::OpenCodeServer,
+        other => return Err(format!("Unknown agent kind {other}")),
+    };
+    let api_key = agent
+        .key_env
+        .as_ref()
+        .and_then(|name| std::env::var(name).ok());
+    Ok(AgentConfig {
+        kind: adapter_kind,
+        base: agent.base.clone(),
+        api_key,
+        model: agent.model.clone(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_legacy_codex_alias_deserializes_to_codex_app_server() {
+        let value: Adapter = serde_json::from_str(r#""codex""#).unwrap();
+        assert!(matches!(value, Adapter::CodexAppServer));
     }
-    Ok(answer)
+
+    #[test]
+    fn test_adapter_variants_deserialize() {
+        let codex: Adapter = serde_json::from_str(r#""codex_app_server""#).unwrap();
+        assert!(matches!(codex, Adapter::CodexAppServer));
+        let open_code: Adapter = serde_json::from_str(r#""open_code_server""#).unwrap();
+        assert!(matches!(open_code, Adapter::OpenCodeServer));
+        let bud: Adapter = serde_json::from_str(r#""bud""#).unwrap();
+        assert!(matches!(bud, Adapter::Bud));
+    }
 }

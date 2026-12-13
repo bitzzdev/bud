@@ -60,6 +60,8 @@ async function signedIn() {
   el("login-view").hidden = true;
   el("desk").hidden = false;
   setProviders(settings);
+  setAgents(settings);
+  el("agent-field").hidden = !settings.agents?.length;
   el("project-field").hidden = !settings.projects;
   el("runtime-skill-picker").hidden = !setup.agent_runtime;
   el("runtime-config").hidden = !setup.agent_runtime;
@@ -269,14 +271,18 @@ function setStatus(run) {
   (interactive ? document.querySelector(".composer-controls") : document.querySelector(".run-actions")).append(el("cancel"));
   if (interactive) document.querySelector(".composer-controls").append(el("send"));
   updateComposer();
-  el("context").textContent = [run.name, run.model, run.room, run.project, run.status.replaceAll("_", " ")].filter(Boolean).join(" · ");
+  el("context").textContent = [run.name, run.agent, run.model, run.room, run.project, run.status.replaceAll("_", " ")].filter(Boolean).join(" · ");
   const pending = run.status === "waiting_approval" && ["codex", "bud", "agent_runtime"].includes(run.approval?.worker);
   el("approval").hidden = !pending;
-  const native = ["bud", "agent_runtime"].includes(run.approval?.worker);
-  el("approval-question").textContent = native
-    ? run.project ? "Allow BUD to edit this project and run isolated development checks?"
-      : "Allow BUD to work in a fresh workspace and run isolated development checks?"
-    : "Approve this Codex task in a fresh VPS workspace?";
+  const agentWorker = run.approval?.worker;
+  const isNative = ["bud", "agent_runtime"].includes(agentWorker);
+  const agentLabel = run.agent === "open_code_server" ? "OpenCode server"
+    : run.agent === "codex_app_server" ? "Codex App Server"
+    : isNative ? "BUD" : "the selected agent";
+  el("approval-question").textContent = isNative
+    ? run.project ? "Allow BUD to edit this project and run development checks?"
+      : "Allow BUD to work in a fresh workspace and run development checks?"
+    : "Allow " + agentLabel + " to work on this task after approval.";
   el("approval-task").textContent = pending ? [
     run.approval.instruction,
     run.project ? (native ? "Writable project: " : "VPS project (read-only): ") + run.project : "",
@@ -428,7 +434,7 @@ el("composer").addEventListener("submit", async (event) => {
       return;
     }
     const {id} = await api("runs", {
-      provider: el("provider").value, model: el("model").value, project: el("project").value, room: el("run-room").value, artifact: el("artifact-url").value || el("artifact-sha").value ? {url:el("artifact-url").value, sha256:el("artifact-sha").value} : null, prompt: el("prompt").value, collaborators:draftTeam, effort:el("effort").value, agent_runtime_skills:Array.from(el("runtime-skills").selectedOptions, option => option.value)
+      provider: el("provider").value, model: el("model").value, agent: el("run-agent").value, project: el("project").value, room: el("run-room").value, artifact: el("artifact-url").value || el("artifact-sha").value ? {url:el("artifact-url").value, sha256:el("artifact-sha").value} : null, prompt: el("prompt").value, collaborators:draftTeam, effort:el("effort").value, agent_runtime_skills:Array.from(el("runtime-skills").selectedOptions, option => option.value)
     });
     if (generation === selection) {
       el("prompt").value = "";
@@ -509,6 +515,50 @@ function setProviders(settings, preferred = settings.provider) {
   el("provider").replaceChildren(...providerOptions.map(item => new Option(item.name,item.id)));
   if (preferred && providerOptions.some(item => item.id === preferred)) el("provider").value = preferred;
   renderEffort();
+}
+
+function setAgents(settings) {
+  const select = el("run-agent");
+  const prior = select.value;
+  select.replaceChildren(new Option("None (chat)",""));
+  for (const item of settings.agents || []) {
+    select.add(new Option(item.kind + " · " + item.model, item.kind));
+  }
+  if (prior && Array.from(select.options).some(option => option.value === prior)) select.value = prior;
+}
+
+el("show-inbox").addEventListener("click", async () => {
+  await loadInbox();
+  el("inbox-dialog").showModal();
+});
+
+async function loadInbox() {
+  const data = await api("inbox");
+  const list = el("inbox-list");
+  list.replaceChildren();
+  const notifications = data.notifications || [];
+  if (notifications.length === 0) {
+    el("inbox-empty").hidden = false;
+    return;
+  }
+  el("inbox-empty").hidden = true;
+  for (const n of notifications) {
+    const item = document.createElement("div");
+    item.className = "run-item";
+    item.style.padding = "8px 10px";
+    item.style.borderBottom = "1px solid #303030";
+    item.style.cursor = "pointer";
+    item.onclick = () => {
+      el("inbox-dialog").close();
+      if (n.run_id) {
+        api("inbox/" + n.id + "/read", {}).catch(() => {});
+        viewRun(n.run_id);
+      }
+    };
+    const unread = n.read ? "" : "  [unread]";
+    item.textContent = (n.kind || "notice") + unread + ": " + (n.body || "").slice(0, 160) + "  ·  " + (n.created || "");
+    list.appendChild(item);
+  }
 }
 
 function renderEffort() {

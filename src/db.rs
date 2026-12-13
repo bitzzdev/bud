@@ -40,14 +40,14 @@ pub async fn transition(
     Ok(count == 1)
 }
 
-pub const RUN_FIELDS: &str = "id,status,provider,model,prompt,name,created_at::text";
+pub const RUN_FIELDS: &str = "id,status,provider,model,prompt,name,created_at::text,agent";
 
 pub fn run(row: Row) -> Value {
     json!({
         "id":row.get::<_,String>(0),"status":row.get::<_,String>(1),
         "provider":row.get::<_,String>(2),"model":row.get::<_,String>(3),
         "prompt":row.get::<_,String>(4),"name":row.get::<_,String>(5),
-        "created":row.get::<_,String>(6)
+        "created":row.get::<_,String>(6),"agent":row.get::<_,String>(7)
     })
 }
 
@@ -84,4 +84,13 @@ pub async fn auto_approve(db: &Client) -> Result<bool> {
         )
         .await?
         .is_some_and(|row| row.get(0)))
+}
+
+pub async fn notification(db: &Client, run_id: &str, kind: &str, body: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO notifications (run_id,kind,body) VALUES ($1,$2,$3)",
+        &[&run_id, &kind, &body],
+    )
+    .await?;
+    Ok(())
 }

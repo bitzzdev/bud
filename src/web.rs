@@ -216,6 +216,8 @@ pub async fn serve(
         .route("/api/settings/{provider}", post(save_provider))
         .route("/api/providers", post(create_provider))
         .route("/api/workspaces", get(workspaces))
+        .route("/api/inbox", get(inbox))
+        .route("/api/inbox/{id}/read", post(mark_notification_read))
         .route(
             "/api/command-review",
             get(review_status).post(set_review_status),
@@ -436,8 +438,10 @@ async fn runs(State(web): State<Web>) -> Api {
     );
     let rows = web.app.db.query(&query, &[]).await.map_err(unavailable)?;
     Ok(Json(json!({"runs":rows.into_iter().map(|row| {
-            let project: String = row.get(7);
+            let agent: String = row.get(7);
+            let project: String = row.get(8);
             let mut run = db::run(row);
+            run["agent"] = json!(agent);
             run["project"] = json!(project);
             run
         }).collect::<Vec<_>>(), "max_main_agents":web.app.config.max_main_agents})))
@@ -492,6 +496,8 @@ struct Create {
     collaborators: Vec<Collaborator>,
     #[serde(default)]
     effort: String,
+    #[serde(default)]
+    agent: String,
     #[serde(default)]
     #[serde(alias = "opencode_skills")]
     agent_runtime_skills: Vec<String>,
@@ -571,6 +577,9 @@ async fn create(State(web): State<Web>, Json(input): Json<Create>) -> Api {
     if !["", "minimal", "low", "medium", "high", "on"].contains(&input.effort.as_str()) {
         return Err(invalid("Select a valid reasoning effort"));
     }
+    if !["", "codex_app_server", "open_code_server"].contains(&input.agent.as_str()) {
+        return Err(invalid("Select a configured agent for this run"));
+    }
     if !input.effort.is_empty() {
         let format = settings::effort_format(&web.app, &input.provider)
             .await
@@ -587,7 +596,7 @@ async fn create(State(web): State<Web>, Json(input): Json<Create>) -> Api {
     let artifact = input.artifact.map(|artifact| json!(artifact));
     let id = Uuid::new_v4().to_string();
     web.app.db.execute(
-        "WITH added AS (INSERT INTO runs (id,status,provider,model,prompt,project,artifact,room,effort,agent_runtime_skills) VALUES ($1,'queued',$2,$3,$4,$5,$6,$7,$9,$10) RETURNING id)
+        "WITH added AS (INSERT INTO runs (id,status,provider,model,prompt,project,artifact,room,effort,agent_runtime_skills,agent) VALUES ($1,'queued',$2,$3,$4,$5,$6,$7,$9,$10,$11) RETURNING id)
          , remembered AS (
             INSERT INTO preferences (singleton,provider,model)
             SELECT true,$2,$3 FROM added
@@ -601,7 +610,7 @@ async fn create(State(web): State<Web>, Json(input): Json<Create>) -> Api {
          INSERT INTO events (run_id,kind,body)
          SELECT id,'queued','Run queued on the VPS' FROM added UNION ALL
          SELECT run_id,'collaborator',name || ' · Assigned: ' || objective FROM team",
-        &[&id,&input.provider,&model,&prompt,&project,&artifact,&input.room.trim(),&collaborators,&input.effort,&input.agent_runtime_skills]
+        &[&id,&input.provider,&model,&prompt,&project,&artifact,&input.room.trim(),&collaborators,&input.effort,&input.agent_runtime_skills,&input.agent]
     ).await.map_err(unavailable)?;
     Ok(Json(json!({"id":id})))
 }
@@ -618,11 +627,13 @@ async fn detail(State(web): State<Web>, Path(id): Path<String>) -> Api {
         .await
         .map_err(unavailable)?
         .ok_or(error(StatusCode::NOT_FOUND, "Run not found"))?;
-    let task: Option<Value> = row.get(7);
-    let project: String = row.get(8);
-    let artifact: Option<Value> = row.get(9);
-    let row_room: String = row.get(10);
+    let agent: String = row.get(7);
+    let task: Option<Value> = row.get(8);
+    let project: String = row.get(9);
+    let artifact: Option<Value> = row.get(10);
+    let row_room: String = row.get(11);
     let mut details = db::run(row);
+    details["agent"] = json!(agent);
     details["artifact"] = json!(artifact);
     details["project"] = json!(project);
     details["interactive"] = json!(
@@ -904,6 +915,7 @@ async fn get_settings(State(web): State<Web>) -> Api {
     Ok(Json(
         json!({"providers":providers,"provider":provider,"model":model,"worker":worker,
         "origin":app.config.origin,"projects":app.config.native.is_some() || app.config.agent_runtime.is_some() || app.config.codex.is_some() || app.config.project_root.is_some(),
+        "agents":app.config.agents.iter().map(|a|json!({"kind":a.kind,"model":a.model})).collect::<Vec<_>>(),
         "can_save_keys":std::env::var_os("BUD_SETTINGS_KEY").is_some()}),
     ))
 }
@@ -1248,6 +1260,49 @@ async fn workspaces(State(web): State<Web>, Query(input): Query<WorkspaceQuery>)
     Ok(Json(
         json!({"path":base,"parent":parent,"folders":folders,"selectable":!initial || config.project(&base.to_string_lossy()).is_ok()}),
     ))
+}
+
+async fn inbox(State(web): State<Web>) -> Api {
+    let rows = web
+        .app
+        .db
+        .query(
+            "SELECT id,run_id,kind,body,read,created_at::text FROM notifications ORDER BY read ASC, created_at DESC LIMIT 100",
+            &[],
+        )
+        .await
+        .map_err(unavailable)?;
+    let notifications: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let id: i64 = row.get(0);
+            json!({
+                "id": id,
+                "run_id": row.get::<_, String>(1),
+                "kind": row.get::<_, String>(2),
+                "body": row.get::<_, String>(3),
+                "read": row.get::<_, bool>(4),
+                "created": row.get::<_, String>(5),
+            })
+        })
+        .collect();
+    Ok(Json(json!({"notifications": notifications})))
+}
+
+async fn mark_notification_read(State(web): State<Web>, Path(id): Path<i64>) -> Api {
+    let count = web
+        .app
+        .db
+        .execute(
+            "UPDATE notifications SET read=true WHERE id=$1 AND NOT read",
+            &[&id],
+        )
+        .await
+        .map_err(unavailable)?;
+    if count == 0 {
+        return Err(error(StatusCode::NOT_FOUND, "Notification not found"));
+    }
+    Ok(Json(json!({"updated":true})))
 }
 
 async fn agent_runtime_permissions(State(web): State<Web>, Path(id): Path<String>) -> Api {

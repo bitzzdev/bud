@@ -26,6 +26,8 @@ pub struct Config {
     #[serde(default = "default_main_agents")]
     pub max_main_agents: usize,
     pub providers: Vec<Provider>,
+    pub agents: Vec<Agent>,
+    pub verify: Option<Verify>,
     pub openai_worker: Option<ApiWorker>,
     pub codex: Option<Codex>,
     pub terminal_shell: Option<PathBuf>,
@@ -45,6 +47,22 @@ pub struct Provider {
     pub api_key: Option<String>,
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Agent {
+    pub kind: String,
+    pub base: String,
+    #[serde(default)]
+    pub key_env: Option<String>,
+    pub model: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Verify {
+    pub command: Vec<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApiWorker {
@@ -52,6 +70,7 @@ pub struct ApiWorker {
     pub model: String,
 }
 
+#[allow(dead_code)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Codex {
@@ -118,6 +137,22 @@ impl Config {
             }
             provider.endpoint("models")?;
         }
+        for agent in &config.agents {
+            if agent.kind.trim().is_empty()
+                || agent.model.trim().is_empty()
+                || !["codex_app_server", "open_code_server"].contains(&agent.kind.trim())
+            {
+                return Err("Each agent needs a supported kind and a model".into());
+            }
+            let _ = reqwest::Url::parse(&agent.base).map_err(|_| "Invalid agent base URL")?;
+        }
+
+        if let Some(verify) = &config.verify
+            && (verify.command.is_empty() || verify.command.iter().any(|part| part.is_empty()))
+        {
+            return Err("Verification command must be non-empty".into());
+        }
+
         if let Some(worker) = &config.openai_worker
             && (config.provider(&worker.provider).is_none() || worker.model.trim().is_empty())
         {

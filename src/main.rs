@@ -1,3 +1,4 @@
+mod agent_adapter;
 mod agent_runtime;
 mod agents;
 mod artifact;

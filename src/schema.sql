@@ -175,3 +175,16 @@ BEGIN
         END IF;
     END LOOP;
 END $$;
+
+CREATE TABLE IF NOT EXISTS notifications (
+    id bigserial PRIMARY KEY,
+    run_id text NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    kind text NOT NULL,
+    body text NOT NULL,
+    read boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS notifications_run_id ON notifications(run_id, id DESC);
+CREATE INDEX IF NOT EXISTS notifications_unread ON notifications(read, created_at DESC);
+
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS agent text NOT NULL DEFAULT '';

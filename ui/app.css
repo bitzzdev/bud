@@ -223,3 +223,7 @@ button,input:not([type=checkbox],[type=radio]),textarea,select,.terminal-panel{b
 .session-row .run-item { min-width:0; }
 .session-menu { flex:none; }
 .session-controls { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; }
+
+#inbox-list{display:flex;flex-direction:column;gap:6px;max-height:55dvh;overflow:auto;padding:8px 12px}
+#inbox-empty{padding:24px;text-align:center;color:#888}
+.inbox-unread::after{content:" [unread]";}

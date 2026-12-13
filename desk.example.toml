@@ -55,3 +55,19 @@ key_env = "OPENROUTER_API_KEY"
 # [agent_runtime]
 # url = "http://127.0.0.1:4096"
 # project_root = "/srv/bud-projects"
+
+# External coding agents BUD orchestrates through their HTTP server interfaces.
+# API keys are read from environment variables and kept server-side; they are
+# never written to logs, the UI, or worker prompts.
+# [[agents]]
+# kind = "codex_app_server"
+# base = "http://127.0.0.1:3000"
+# key_env = "CODEX_APP_SERVER_API_KEY"
+# model = "codex-mini"
+#
+# [[agents]]
+# kind = "open_code_server"
+# base = "http://127.0.0.1:4096"
+# key_env = "OPENCODE_API_KEY"
+# model = "o4-mini"
+
