@@ -6,6 +6,13 @@ const {chromium} = require("playwright");
 (async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage({viewport:{width:390,height:850}});
+  const pageErrors = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
+  async function openLogin(url) {
+    await page.goto(url);
+    assert.deepEqual(pageErrors, [], "Dashboard threw during startup");
+    await page.locator("#email").waitFor({state:"visible", timeout:5000});
+  }
   try {
     const mode = process.argv[2];
     if (mode === "reuse") {
@@ -24,7 +31,8 @@ const {chromium} = require("playwright");
     }
     if (mode === "runtime-tags") {
       const {BUD_FIXTURE_URL, BUD_FIXTURE_PROJECT, BUD_FIXTURE_ATTACHMENT} = process.env;
-      await page.goto(BUD_FIXTURE_URL);
+      await page.setViewportSize({width:1280, height:850});
+      await openLogin(BUD_FIXTURE_URL);
       await page.locator("#email").fill("fixture@example.test");
       await page.locator("#password").fill("fixture-bud-password");
       await page.getByRole("button", {name:"Sign in"}).click();
@@ -46,11 +54,18 @@ const {chromium} = require("playwright");
     }
     const fetched = [];
     page.on("request", request => fetched.push(request.url()));
-    await page.goto("http://127.0.0.1:3210/");
+    await openLogin("http://127.0.0.1:3210/");
+    assert.equal((await page.request.get("http://127.0.0.1:3210/api/inbox")).status(), 401);
     await page.locator("#email").fill("owner@example.test");
     await page.locator("#password").fill("browser-fixture-password");
     await page.getByRole("button",{name:"Sign in"}).click();
     await page.getByText("How can I help you today?").waitFor();
+    await page.locator("#sidebar-toggle").click();
+    await page.getByRole("button", {name:"Inbox", exact:true}).click();
+    const inbox = page.getByRole("dialog", {name:"Inbox", exact:true});
+    await inbox.waitFor();
+    await inbox.getByRole("button", {name:"Close", exact:true}).click();
+    await page.locator("#sidebar-toggle").click();
     assert.equal(fetched.some(url => url.includes("/vendor/xterm")), false);
     await page.locator("#pick-model").click();
     await page.locator("#model option[value=fixture]").waitFor({state:"attached"});
@@ -113,6 +128,7 @@ const {chromium} = require("playwright");
     await page.goto("http://127.0.0.1:3210/?run=" + run.id);
     await page.getByText("The project file was inspected.",{exact:true}).waitFor();
   } catch (error) {
+    if (pageErrors.length) console.error("Page errors:", pageErrors.join("\n"));
     console.error(await page.locator("body").innerText({timeout:3000}).catch(() => ""));
     throw error;
   } finally {
