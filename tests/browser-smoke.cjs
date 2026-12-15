@@ -73,7 +73,7 @@ const {chromium} = require("playwright");
     await page.locator("#pick-model").click();
     await page.locator("#model option[value=fixture]").waitFor({state:"attached"});
     await page.locator("#model").selectOption("fixture");
-    await page.getByText("Project & attachments").click();
+    await page.locator("#run-options > summary").click();
     await page.locator("#project").fill(process.env.BUD_FIXTURE_PROJECT);
     await page.getByRole("button",{name:"Browse VPS"}).click();
     await page.getByRole("button",{name:"Use this folder"}).click();
