@@ -277,8 +277,12 @@ async fn plan(app: &App, run: &Run) -> Result<(), String> {
         } else {
             "The selected agent will work in a fresh workspace after approval. Select a VPS project in a new run to work on existing files."
         };
-        app.notify(id, "needs_approval", "A coding run is waiting for project approval.")
-            .await?;
+        app.notify(
+            id,
+            "needs_approval",
+            "A coding run is waiting for project approval.",
+        )
+        .await?;
         return change(
             app,
             id,
@@ -455,7 +459,16 @@ async fn delegate(app: &App, run: &Run, task: Option<Value>) -> Result<(), Strin
                 |note| format!("Original task:\n{}\n\nFollow-up:\n{note}", task.instruction),
             );
             let answer = crate::codex_cli::run(app, run, &instruction).await?;
-            change(app, &run.id, "working", "completed", "answer", &answer, None).await?;
+            change(
+                app,
+                &run.id,
+                "working",
+                "completed",
+                "answer",
+                &answer,
+                None,
+            )
+            .await?;
             app.notify(&run.id, "work_finished", "The Codex CLI run completed.")
                 .await?;
             return Ok(());

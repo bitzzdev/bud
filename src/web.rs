@@ -593,7 +593,9 @@ async fn create(State(web): State<Web>, Json(input): Json<Create>) -> Api {
         return Err(invalid("Select a configured agent for this run"));
     }
     if input.agent == "codex_cli" && (project.is_empty() || input.artifact.is_some()) {
-        return Err(invalid("Choose a project and remove release attachments for Codex CLI runs"));
+        return Err(invalid(
+            "Choose a project and remove release attachments for Codex CLI runs",
+        ));
     }
     if !input.effort.is_empty() {
         let format = settings::effort_format(&web.app, &input.provider)
@@ -651,10 +653,10 @@ async fn detail(State(web): State<Web>, Path(id): Path<String>) -> Api {
     details["agent"] = json!(agent);
     details["artifact"] = json!(artifact);
     details["project"] = json!(project);
-    details["interactive"] = json!(
-        task.as_ref()
-            .is_none_or(|task| matches!(task["worker"].as_str(), Some("bud" | "agent_runtime" | "codex_cli")))
-    );
+    details["interactive"] = json!(task.as_ref().is_none_or(|task| matches!(
+        task["worker"].as_str(),
+        Some("bud" | "agent_runtime" | "codex_cli")
+    )));
     details["room"] = json!(row_room);
     details["agent_runtime"] = json!(
         task.as_ref()

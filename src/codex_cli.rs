@@ -24,12 +24,32 @@ impl Drop for ProcessGroup {
 fn sandbox(config: &Codex, project: &Path) -> Command {
     let mut command = Command::new(&config.bubblewrap);
     command.args([
-        "--unshare-pid", "--unshare-uts", "--unshare-ipc", "--die-with-parent", "--proc", "/proc",
-        "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/home/worker",
+        "--unshare-pid",
+        "--unshare-uts",
+        "--unshare-ipc",
+        "--die-with-parent",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+        "--dir",
+        "/home/worker",
     ]);
     for path in [
-        "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ssl", "/etc/resolv.conf", "/etc/hosts",
-        "/etc/nsswitch.conf", "/etc/passwd", "/etc/group", "/etc/ld.so.cache",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib64",
+        "/etc/ssl",
+        "/etc/resolv.conf",
+        "/etc/hosts",
+        "/etc/nsswitch.conf",
+        "/etc/passwd",
+        "/etc/group",
+        "/etc/ld.so.cache",
     ] {
         command.args(["--ro-bind-try", path, path]);
     }
@@ -49,7 +69,11 @@ fn sandbox(config: &Codex, project: &Path) -> Command {
 }
 
 pub async fn run(app: &App, run: &Run, instruction: &str) -> Result<String, String> {
-    let config = app.config.codex.as_ref().ok_or("Configure the Codex CLI first")?;
+    let config = app
+        .config
+        .codex
+        .as_ref()
+        .ok_or("Configure the Codex CLI first")?;
     let project = app
         .config
         .approved_project(&run.project)?
@@ -96,19 +120,33 @@ pub async fn run(app: &App, run: &Run, instruction: &str) -> Result<String, Stri
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    write_event(app, &run.id, "worker", "Codex CLI started in the approved workspace.").await?;
-    let mut child = command.spawn().map_err(|_| "Could not start isolated Codex CLI")?;
+    write_event(
+        app,
+        &run.id,
+        "worker",
+        "Codex CLI started in the approved workspace.",
+    )
+    .await?;
+    let mut child = command
+        .spawn()
+        .map_err(|_| "Could not start isolated Codex CLI")?;
     let mut group = ProcessGroup(child.id());
     let mut stdin = child.stdin.take().ok_or("Codex stdin is unavailable")?;
     let stdout = child.stdout.take().ok_or("Codex stdout is unavailable")?;
     let answer = timeout(Duration::from_secs(900), async {
-        stdin.write_all(instruction.as_bytes()).await.map_err(|_| "Could not send prompt to Codex")?;
+        stdin
+            .write_all(instruction.as_bytes())
+            .await
+            .map_err(|_| "Could not send prompt to Codex")?;
         drop(stdin);
         let answer = codex_output(app, &run.id, stdout).await?;
         let status = child.wait().await.map_err(|_| "Could not wait for Codex")?;
         group.0 = None;
         if !status.success() || answer.trim().is_empty() {
-            return Err("Codex exited without a successful answer. Check its VPS installation and sign-in.".into());
+            return Err(
+                "Codex exited without a successful answer. Check its VPS installation and sign-in."
+                    .into(),
+            );
         }
         Ok::<_, String>(answer)
     })
@@ -116,14 +154,22 @@ pub async fn run(app: &App, run: &Run, instruction: &str) -> Result<String, Stri
     .map_err(|_| "Codex exceeded its 15 minute time limit")??;
 
     if let Some(verify) = &app.config.verify {
-        write_event(app, &run.id, "test_start", "Running the configured verification command.").await?;
+        write_event(
+            app,
+            &run.id,
+            "test_start",
+            "Running the configured verification command.",
+        )
+        .await?;
         let mut test = sandbox(config, &project);
         test.args(["--unshare-net", "--chdir", "/workspace", "--"])
             .args(&verify.command)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut child = test.spawn().map_err(|_| "Could not start the verification command")?;
+        let mut child = test
+            .spawn()
+            .map_err(|_| "Could not start the verification command")?;
         let mut group = ProcessGroup(child.id());
         let status = timeout(Duration::from_secs(300), child.wait())
             .await
@@ -132,8 +178,16 @@ pub async fn run(app: &App, run: &Run, instruction: &str) -> Result<String, Stri
         group.0 = None;
         if !status.success() {
             write_event(app, &run.id, "worker_result", &answer).await?;
-            app.notify(&run.id, "test_failed", "Codex changes failed the configured verification command.").await?;
-            return Err(format!("Verification failed with exit code {}.", status.code().unwrap_or(-1)));
+            app.notify(
+                &run.id,
+                "test_failed",
+                "Codex changes failed the configured verification command.",
+            )
+            .await?;
+            return Err(format!(
+                "Verification failed with exit code {}.",
+                status.code().unwrap_or(-1)
+            ));
         }
         write_event(app, &run.id, "test_pass", "Verification passed.").await?;
     }
