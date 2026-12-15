@@ -319,7 +319,10 @@ fn can_use_default(turn: &[Value]) -> bool {
             .any(|part| part["type"] == "tool" || part["type"] == "text")
 }
 
-async fn configured_default(app: &App, directory: &std::path::Path) -> Result<Option<Value>, String> {
+async fn configured_default(
+    app: &App,
+    directory: &std::path::Path,
+) -> Result<Option<Value>, String> {
     let documents = config_documents(app, directory).await?;
     Ok(documents.iter().rev().find_map(|document| {
         if document["type"] != "document" {

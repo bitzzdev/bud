@@ -77,12 +77,19 @@ pub(super) async fn resolve(
     {
         metadata["limit"]["output"] = json!(output);
     }
-    let catalog_responses = entry["supported_endpoints"].as_array().is_some_and(|endpoints| {
-        endpoints.iter().any(|value| matches!(value.as_str(), Some("responses" | "/v1/responses")))
-            && !endpoints.iter().any(|value| {
-                matches!(value.as_str(), Some("chat/completions" | "/v1/chat/completions"))
-            })
-    });
+    let catalog_responses = entry["supported_endpoints"]
+        .as_array()
+        .is_some_and(|endpoints| {
+            endpoints
+                .iter()
+                .any(|value| matches!(value.as_str(), Some("responses" | "/v1/responses")))
+                && !endpoints.iter().any(|value| {
+                    matches!(
+                        value.as_str(),
+                        Some("chat/completions" | "/v1/chat/completions")
+                    )
+                })
+        });
     let package = if wire_api == "responses" || (wire_api == "auto" && catalog_responses) {
         "@opencode/ai/providers/openai"
     } else {
@@ -139,7 +146,10 @@ pub(crate) async fn forward(
     let mut upstream = match provider::response(&app.http, &provider, operation, Some(body)).await {
         Ok(response) => response,
         Err(message) => {
-            return (StatusCode::BAD_GATEWAY, Json(json!({"error": {"message": message}})))
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error": {"message": message}})),
+            )
                 .into_response();
         }
     };
@@ -158,6 +168,10 @@ pub(crate) async fn forward(
             }
         }
     };
-    (status, [(header::CONTENT_TYPE, content_type)], Body::from_stream(stream)).into_response()
+    (
+        status,
+        [(header::CONTENT_TYPE, content_type)],
+        Body::from_stream(stream),
+    )
+        .into_response()
 }
-

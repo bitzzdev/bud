@@ -199,8 +199,14 @@ pub async fn serve(
         .route("/api/runtime/skills", get(agent_runtime_skills))
         .route("/api/runtime/files", get(agent_runtime_files))
         .route("/api/runtime/config", post(configure_agent_runtime))
-        .route("/api/runtime/provider/{provider}/{operation}", post(runtime_provider))
-        .route("/api/runtime/provider/{provider}/chat/completions", post(runtime_chat))
+        .route(
+            "/api/runtime/provider/{provider}/{operation}",
+            post(runtime_provider),
+        )
+        .route(
+            "/api/runtime/provider/{provider}/chat/completions",
+            post(runtime_chat),
+        )
         .route("/api/models/{provider}", get(models))
         .route("/api/runs", get(runs).post(create))
         .route("/api/runs/{id}", get(detail))
