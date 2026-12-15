@@ -272,12 +272,13 @@ function setStatus(run) {
   if (interactive) document.querySelector(".composer-controls").append(el("send"));
   updateComposer();
   el("context").textContent = [run.name, run.agent, run.model, run.room, run.project, run.status.replaceAll("_", " ")].filter(Boolean).join(" · ");
-  const pending = run.status === "waiting_approval" && ["codex", "bud", "agent_runtime"].includes(run.approval?.worker);
+  const pending = run.status === "waiting_approval" && ["codex", "bud", "agent_runtime", "codex_cli", "codex_app_server", "open_code_server"].includes(run.approval?.worker);
   el("approval").hidden = !pending;
   const agentWorker = run.approval?.worker;
   const isNative = ["bud", "agent_runtime"].includes(agentWorker);
   const agentLabel = run.agent === "open_code_server" ? "OpenCode server"
     : run.agent === "codex_app_server" ? "Codex App Server"
+    : run.agent === "codex_cli" ? "Codex CLI"
     : isNative ? "BUD" : "the selected agent";
   el("approval-question").textContent = isNative
     ? run.project ? "Allow BUD to edit this project and run development checks?"
@@ -285,7 +286,7 @@ function setStatus(run) {
     : "Allow " + agentLabel + " to work on this task after approval.";
   el("approval-task").textContent = pending ? [
     run.approval.instruction,
-    run.project ? (native ? "Writable project: " : "VPS project (read-only): ") + run.project : "",
+    run.project ? (isNative || agentWorker === "codex_cli" ? "Writable project: " : "VPS project: ") + run.project : "",
     run.artifact ? "Artifact: " + run.artifact.url + "\nSHA-256: " + run.artifact.sha256 : ""
   ].filter(Boolean).join("\n\n") : "";
   el("resume").hidden = run.status !== "paused";
@@ -522,7 +523,7 @@ function setAgents(settings) {
   const prior = select.value;
   select.replaceChildren(new Option("None (chat)",""));
   for (const item of settings.agents || []) {
-    select.add(new Option(item.kind + " · " + item.model, item.kind));
+    select.add(new Option(item.kind === "codex_cli" ? "Codex CLI" : item.kind + " · " + item.model, item.kind));
   }
   if (prior && Array.from(select.options).some(option => option.value === prior)) select.value = prior;
 }
@@ -550,10 +551,8 @@ async function loadInbox() {
     item.style.cursor = "pointer";
     item.onclick = () => {
       el("inbox-dialog").close();
-      if (n.run_id) {
-        api("inbox/" + n.id + "/read", {}).catch(() => {});
-        viewRun(n.run_id);
-      }
+      api("inbox/" + n.id + "/read", {}).catch(() => {});
+      if (n.run_id) viewRun(n.run_id).catch(error => notice(error.message));
     };
     const unread = n.read ? "" : "  [unread]";
     item.textContent = (n.kind || "notice") + unread + ": " + (n.body || "").slice(0, 160) + "  ·  " + (n.created || "");

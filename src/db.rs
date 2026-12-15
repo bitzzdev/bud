@@ -88,8 +88,8 @@ pub async fn auto_approve(db: &Client) -> Result<bool> {
 
 pub async fn notification(db: &Client, run_id: &str, kind: &str, body: &str) -> Result<()> {
     db.execute(
-        "INSERT INTO notifications (run_id,kind,body) VALUES ($1,$2,$3)",
-        &[&run_id, &kind, &body],
+        "INSERT INTO notifications (run_id,kind,body,slack_pending) VALUES ($1,$2,$3,$4)",
+        &[&run_id, &kind, &body, &crate::mailbox::slack_enabled()],
     )
     .await?;
     Ok(())

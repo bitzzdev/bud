@@ -231,3 +231,13 @@ Dev pushes and manual runs build and test the matrix. The VPS installer picks
 the matching ABI when a release asset is available.
 
 The local connector at port 3211 reuses a verified BUD dashboard or existing tunnel on port 3210. It starts SSH when the local port is free.
+
+
+## Codex CLI, Gmail, and Slack
+
+1. Install and sign in to the native Codex CLI under the BUD service account. Enable the sample `[codex]` configuration in `desk.toml`, using an isolated `codex_home` and the absolute path to the executable. Select **Codex CLI** and a project in the dashboard.
+2. Optionally set `[verify]` with an absolute executable and arguments, such as `command = ["/usr/bin/cargo", "test", "--offline"]`. BUD makes the approved workspace writable, runs the prompt through Codex, then runs this fixed check without network access. BUD records the result in Run activity.
+3. For unread Gmail alerts, put `BUD_GMAIL_CLIENT_ID`, `BUD_GMAIL_CLIENT_SECRET`, and `BUD_GMAIL_REFRESH_TOKEN` in the private worker environment. Use an offline OAuth grant with scope `https://www.googleapis.com/auth/gmail.metadata`. The background worker checks the inbox once a minute and stores message IDs for deduplication. It never downloads message bodies or forwards them to Codex. To disconnect, remove those variables, restart BUD, and revoke the grant in Google Account settings.
+4. For Slack alerts, set `BUD_SLACK_WEBHOOK_URL` to the Slack app’s incoming webhook for the channel you chose. Slack receives generic notices for unread Gmail, approval requests, and Codex results. Details stay in the authenticated BUD dashboard. The BUD worker retries queued Slack delivery after a connection failure.
+
+Use the included systemd worker on a VPS to keep background work running across logouts and reboots. Set the values in the worker environment file, then restart the worker service. Install with the existing VPS installer when a matching BUD release is available.

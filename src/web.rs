@@ -584,8 +584,16 @@ async fn create(State(web): State<Web>, Json(input): Json<Create>) -> Api {
     if !["", "minimal", "low", "medium", "high", "on"].contains(&input.effort.as_str()) {
         return Err(invalid("Select a valid reasoning effort"));
     }
-    if !["", "codex_app_server", "open_code_server"].contains(&input.agent.as_str()) {
+    let known_agent = match input.agent.as_str() {
+        "" => true,
+        "codex_cli" => web.app.config.codex.is_some(),
+        agent => web.app.config.agents.iter().any(|item| item.kind == agent),
+    };
+    if !known_agent {
         return Err(invalid("Select a configured agent for this run"));
+    }
+    if input.agent == "codex_cli" && (project.is_empty() || input.artifact.is_some()) {
+        return Err(invalid("Choose a project and remove release attachments for Codex CLI runs"));
     }
     if !input.effort.is_empty() {
         let format = settings::effort_format(&web.app, &input.provider)
@@ -645,7 +653,7 @@ async fn detail(State(web): State<Web>, Path(id): Path<String>) -> Api {
     details["project"] = json!(project);
     details["interactive"] = json!(
         task.as_ref()
-            .is_none_or(|task| task["worker"] == "bud" || task["worker"] == "agent_runtime")
+            .is_none_or(|task| matches!(task["worker"].as_str(), Some("bud" | "agent_runtime" | "codex_cli")))
     );
     details["room"] = json!(row_room);
     details["agent_runtime"] = json!(
@@ -758,7 +766,7 @@ async fn decide(
                 return Err(invalid("Resume note must fit in 2,000 bytes"));
             }
             let count=db.execute(
-                "WITH changed AS (UPDATE runs SET status='delegated' WHERE id=$1 AND status='paused' AND task->>'worker' IN ('bud','agent_runtime') RETURNING id),
+                "WITH changed AS (UPDATE runs SET status='delegated' WHERE id=$1 AND status='paused' AND task->>'worker' IN ('bud','agent_runtime','codex_cli') RETURNING id),
                  state AS (UPDATE native_checkpoints SET state=state || jsonb_build_object('stalls',0,'recent_actions','[]'::jsonb,
                       'activity',CASE WHEN pending THEN 'An action may have been interrupted. Inspect the project before continuing.' ELSE state->>'activity' END,
                       'resume_note',COALESCE(NULLIF($2,''),state->>'resume_note',''),
@@ -860,10 +868,10 @@ async fn followup(
         "WITH changed AS (
             UPDATE runs SET status=CASE
                 WHEN status='working' THEN 'interrupting'
-                WHEN status IN ('paused','completed','failed','interrupted','cancelled') AND task->>'worker' IN ('bud','agent_runtime') THEN 'delegated'
+                WHEN status IN ('paused','completed','failed','interrupted','cancelled') AND task->>'worker' IN ('bud','agent_runtime','codex_cli') THEN 'delegated'
                 WHEN status IN ('planning','paused','completed','failed','interrupted','cancelled') THEN 'queued'
                 ELSE status END
-            WHERE id=$1 AND (task IS NULL OR task->>'worker' IN ('bud','agent_runtime'))
+            WHERE id=$1 AND (task IS NULL OR task->>'worker' IN ('bud','agent_runtime','codex_cli'))
             RETURNING id,status
          ), reset AS (
             UPDATE native_checkpoints SET pending=false,state=state || jsonb_build_object(
@@ -919,10 +927,19 @@ async fn get_settings(State(web): State<Web>) -> Api {
     let worker = settings::worker(app)
         .await
         .map_err(|e| error(StatusCode::SERVICE_UNAVAILABLE, &e))?;
+    let mut agents = app
+        .config
+        .agents
+        .iter()
+        .map(|agent| json!({"kind":agent.kind,"model":agent.model}))
+        .collect::<Vec<_>>();
+    if app.config.codex.is_some() {
+        agents.push(json!({"kind":"codex_cli","model":"Configured Codex model"}));
+    }
     Ok(Json(
         json!({"providers":providers,"provider":provider,"model":model,"worker":worker,
-        "origin":app.config.origin,"projects":app.config.native.is_some() || app.config.agent_runtime.is_some() || app.config.codex.is_some() || app.config.project_root.is_some(),
-        "agents":app.config.agents.iter().map(|a|json!({"kind":a.kind,"model":a.model})).collect::<Vec<_>>(),
+        "origin":app.config.origin,"projects":app.config.native.is_some() || app.config.codex.is_some() || app.config.agent_runtime.is_some() || app.config.codex.is_some() || app.config.project_root.is_some(),
+        "agents":agents,
         "can_save_keys":std::env::var_os("BUD_SETTINGS_KEY").is_some()}),
     ))
 }
@@ -1285,7 +1302,7 @@ async fn inbox(State(web): State<Web>) -> Api {
             let id: i64 = row.get(0);
             json!({
                 "id": id,
-                "run_id": row.get::<_, String>(1),
+                "run_id": row.get::<_, Option<String>>(1),
                 "kind": row.get::<_, String>(2),
                 "body": row.get::<_, String>(3),
                 "read": row.get::<_, bool>(4),

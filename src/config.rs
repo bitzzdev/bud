@@ -71,7 +71,6 @@ pub struct ApiWorker {
     pub model: String,
 }
 
-#[allow(dead_code)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Codex {

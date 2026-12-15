@@ -20,6 +20,7 @@ use tokio::{process::Command, time::sleep};
 enum Adapter {
     Bud,
     AgentRuntime,
+    CodexCli,
     #[serde(alias = "codex")]
     CodexAppServer,
     OpenCodeServer,
@@ -77,6 +78,7 @@ pub async fn serve(app: Arc<App>) -> Result<(), Box<dyn std::error::Error>> {
     let team = app.clone();
     let mut monitors = tokio::task::JoinSet::new();
     monitors.spawn(skill_sources::watch(app.clone()));
+    monitors.spawn(crate::mailbox::watch(app.clone()));
     monitors.spawn(async move {
         if let Err(error) = crate::agents::work(team).await {
             eprintln!("Collaborator worker stopped: {error}");
@@ -240,10 +242,14 @@ fn bounded(value: &str, limit: usize) -> String {
 async fn plan(app: &App, run: &Run) -> Result<(), String> {
     let id = &run.id;
     // Orchestrated external coding agents take precedence over the native worker.
-    if matches!(run.agent.as_str(), "codex_app_server" | "open_code_server") {
+    if matches!(
+        run.agent.as_str(),
+        "codex_cli" | "codex_app_server" | "open_code_server"
+    ) {
         let project = app.config.approved_project(&run.project)?;
         let task = Task {
             worker: match run.agent.as_str() {
+                "codex_cli" => Adapter::CodexCli,
                 "codex_app_server" => Adapter::CodexAppServer,
                 _ => Adapter::OpenCodeServer,
             },
@@ -271,6 +277,8 @@ async fn plan(app: &App, run: &Run) -> Result<(), String> {
         } else {
             "The selected agent will work in a fresh workspace after approval. Select a VPS project in a new run to work on existing files."
         };
+        app.notify(id, "needs_approval", "A coding run is waiting for project approval.")
+            .await?;
         return change(
             app,
             id,
@@ -432,6 +440,26 @@ async fn delegate(app: &App, run: &Run, task: Option<Value>) -> Result<(), Strin
     }
     let result = match task.worker {
         Adapter::Bud | Adapter::AgentRuntime => unreachable!(),
+        Adapter::CodexCli => {
+            let note: Option<String> = app
+                .db
+                .query_opt(
+                    "SELECT body FROM events WHERE run_id=$1 AND kind='owner' ORDER BY id DESC LIMIT 1",
+                    &[&run.id],
+                )
+                .await
+                .map_err(|_| "Could not read the follow-up")?
+                .map(|row| row.get(0));
+            let instruction = note.map_or_else(
+                || task.instruction.clone(),
+                |note| format!("Original task:\n{}\n\nFollow-up:\n{note}", task.instruction),
+            );
+            let answer = crate::codex_cli::run(app, run, &instruction).await?;
+            change(app, &run.id, "working", "completed", "answer", &answer, None).await?;
+            app.notify(&run.id, "work_finished", "The Codex CLI run completed.")
+                .await?;
+            return Ok(());
+        }
         Adapter::CodexAppServer => {
             let config = agent_config(app, "codex_app_server")?;
             let answer = match run_agent(app, run, &config, &task.instruction).await? {
@@ -620,7 +648,13 @@ async fn run_verification(
     )
     .await?;
     let mut command = Command::new(&verify.command[0]);
-    command.args(&verify.command[1..]).current_dir(&run.project);
+    command
+        .args(&verify.command[1..])
+        .current_dir(&run.project)
+        .env_clear()
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("LANG", "C.UTF-8")
+        .kill_on_drop(true);
     let output = command
         .output()
         .await

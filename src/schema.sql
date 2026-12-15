@@ -196,3 +196,7 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
     auth text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE notifications ALTER COLUMN run_id DROP NOT NULL;
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS slack_pending boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS gmail_seen (id text PRIMARY KEY);

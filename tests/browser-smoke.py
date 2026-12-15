@@ -114,6 +114,18 @@ with tempfile.TemporaryDirectory() as directory:
     project.mkdir()
     (project / "fixture.txt").write_text("fixture contents\n")
     (project / "second.txt").write_text("second contents\n")
+    codex = root / "fake-codex"
+    codex.write_text("""#!/bin/bash
+set -eu
+test -z "${BUD_GMAIL_REFRESH_TOKEN:-}"
+prompt=$(/usr/bin/cat)
+test "$prompt" = "Run the isolated Codex fixture"
+touch codex-marker
+printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Codex fixture finished."}}'
+""")
+    codex.chmod(0o700)
+    codex_home = root / "codex-home"
+    codex_home.mkdir()
     config = root / "desk.toml"
     config.write_text(f'''origin="{ORIGIN}"
 bind="127.0.0.1:3210"
@@ -125,10 +137,18 @@ name="Fixture"
 base="http://127.0.0.1:{model.server_port}/v1"
 [native]
 bubblewrap="/usr/bin/bwrap"
+[codex]
+binary="{codex}"
+bubblewrap="/usr/bin/bwrap"
+codex_home="{codex_home}"
+path="/usr/bin:/bin"
+desktop=false
+[verify]
+command=["/usr/bin/test","-f","codex-marker"]
 ''')
     password = subprocess.check_output([BINARY, "hash-password"], input=b"browser-fixture-password")
     env = {**os.environ, "DESK_CONFIG": str(config), "DESK_PASSWORD_HASH": password.decode().strip(),
-           "BUD_SETTINGS_KEY": "12" * 32, "BUD_FIXTURE_PROJECT": str(project), "BUD_FIXTURE_ROOT": str(root)}
+           "BUD_SETTINGS_KEY": "12" * 32, "BUD_GMAIL_REFRESH_TOKEN": "fixture-private-value", "BUD_FIXTURE_PROJECT": str(project), "BUD_FIXTURE_ROOT": str(root)}
     processes = []
     try:
         # Fake OpenSSH transparently proxies port 3210 while the actual BUD web service

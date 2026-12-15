@@ -127,6 +127,13 @@ const {chromium} = require("playwright");
     }), process.env.BUD_FIXTURE_PROJECT);
     await page.goto("http://127.0.0.1:3210/?run=" + run.id);
     await page.getByText("The project file was inspected.",{exact:true}).waitFor();
+    const codex = await page.evaluate(project => api("runs", {
+      provider:"fixture", model:"fixture", prompt:"Run the isolated Codex fixture",
+      project, agent:"codex_cli"
+    }), process.env.BUD_FIXTURE_PROJECT);
+    await page.goto("http://127.0.0.1:3210/?run=" + codex.id);
+    await page.getByText("Verification passed.", {exact:true}).waitFor();
+    await page.getByText("Codex fixture finished.", {exact:true}).last().waitFor();
   } catch (error) {
     if (pageErrors.length) console.error("Page errors:", pageErrors.join("\n"));
     console.error(await page.locator("body").innerText({timeout:3000}).catch(() => ""));
