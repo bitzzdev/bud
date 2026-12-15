@@ -130,6 +130,7 @@ const AgentPatch = Schema.Struct({
 })
 
 export const Patch = Schema.Struct({
+  providers: Schema.Record(Schema.NonEmptyString, ConfigProvider.Info).pipe(optional),
   shell: Schema.NullOr(Schema.String).pipe(optional),
   agents: Schema.Record(Schema.NonEmptyString, AgentPatch).pipe(optional),
   experimental: Schema.Struct({

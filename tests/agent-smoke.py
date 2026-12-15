@@ -23,6 +23,16 @@ MODEL = "fixture"
 
 
 class Provider(BaseHTTPRequestHandler):
+    def do_GET(self):
+        assert self.path == "/v1/models"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"data": [{
+            "id": MODEL, "name": "Fixture", "context_length": 32768,
+            "max_output_tokens": 4096, "supported_parameters": ["tools"],
+        }]}).encode())
+
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert request["model"] == MODEL
@@ -32,7 +42,10 @@ class Provider(BaseHTTPRequestHandler):
         messages = request["messages"]
         if "Check the attached fixture" in json.dumps(messages):
             assert GUIDANCE in json.dumps(messages), "Workspace root AGENTS.md was not loaded"
-        if "Exercise the configured model fallback." in json.dumps(messages):
+        if "Exercise provider discovery." in json.dumps(messages):
+            assert self.headers.get("Authorization") == "Bearer private-fixture-key"
+            frames = [({"role": "assistant", "content": "Discovered and used the fixture provider."}, None), ({}, "stop")]
+        elif "Exercise the configured model fallback." in json.dumps(messages):
             frames = [({"role": "assistant", "content": "Completed using the default fixture model."}, None), ({}, "stop")]
         elif any(message["role"] == "tool" for message in messages):
             assert SENTINEL in json.dumps(messages), messages
@@ -128,6 +141,11 @@ allow_selected_projects=true
 id="fixture"
 name="Fixture"
 base="{model_url}"
+[[providers]]
+id="fixture-discovery"
+name="Discovered Fixture"
+base="{model_url}"
+key_env="BUD_FIXTURE_DISCOVERY_KEY"
 ''')
     provider = {"package": "@opencode/ai/providers/openai-compatible",
                 "settings": {"apiKey": "local-fixture", "baseURL": model_url},
@@ -142,7 +160,8 @@ base="{model_url}"
     password = "fixture-bud-password"
     hashed = subprocess.check_output([BUD, "hash-password"], input=password.encode()).decode().strip()
     bud_env = {**os.environ, "DESK_CONFIG": str(config),
-               "DESK_PASSWORD_HASH": hashed, "BUD_AGENT_PASSWORD": SECRET}
+               "DESK_PASSWORD_HASH": hashed, "BUD_AGENT_PASSWORD": SECRET,
+               "BUD_FIXTURE_DISCOVERY_KEY": "private-fixture-key"}
     client = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
     anonymous = build_opener()
     runtime = bud = None
@@ -258,6 +277,30 @@ base="{model_url}"
         wait(lambda: call(client, bud_url, second)["status"] == "completed")
         call(client, bud_url, overlapping + "/decision", {"decision": "decline"})
         print("Separate projects ran concurrently; a nested project waited for cancellation.")
+        discovery = call(client, bud_url, "/api/runs", {
+            "provider": "fixture-discovery", "model": MODEL,
+            "prompt": "Exercise provider discovery.", "project": str(project),
+        })
+        discovered_run = f"/api/runs/{discovery['id']}"
+        wait(lambda: call(client, bud_url, discovered_run)["status"] == "waiting_approval")
+        call(client, bud_url, discovered_run + "/decision", {"decision": "approve"})
+
+        def discovered():
+            state = call(client, bud_url, discovered_run)
+            if state["status"] == "failed":
+                raise AssertionError(state)
+            return state["status"] == "completed"
+
+        wait(discovered)
+        assert str(project) in call(client, bud_url, "/api/workspaces/recent")["workspaces"]
+        assert "private-fixture-key" not in json.dumps(call(client, runtime_url, "/api/config", basic=True))
+        try:
+            call(anonymous, bud_url, "/api/runtime/provider/fixture-discovery/chat/completions",
+                 {"model": MODEL, "messages": []})
+            raise AssertionError("Model bridge accepted an anonymous request")
+        except HTTPError as error:
+            assert error.code == 401
+        print("Discovered a model configured only in BUD and forwarded its credential privately.")
         bad_model = call(client, bud_url, "/api/runs", {
             "provider": "fixture", "model": "missing-fixture-model",
             "prompt": "Exercise the configured model fallback.", "project": str(project),

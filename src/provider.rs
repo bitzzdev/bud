@@ -3,7 +3,7 @@ use reqwest::{Client, Method};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-async fn response(
+pub(crate) async fn response(
     client: &Client,
     provider: &Provider,
     operation: &str,

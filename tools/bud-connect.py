@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs
 
 HOST = "127.0.0.1:3211"
-ORIGIN = "http://" + HOST
+CONNECTOR_HOSTS = {HOST, "localhost:3211"}
 DASHBOARD_HOST = "127.0.0.1"
 DASHBOARD_PORT = 3210
 DASHBOARD = f"http://{DASHBOARD_HOST}:{DASHBOARD_PORT}/"
@@ -104,6 +104,13 @@ def validated(proposal):
 
 
 def probe_dashboard():
+    state, detail = probe_origin(DASHBOARD_HOST)
+    if state == "occupied" and detail == 403:
+        return probe_origin("localhost")
+    return state, detail
+
+
+def probe_origin(host):
     connection = http.client.HTTPConnection(DASHBOARD_HOST, DASHBOARD_PORT, timeout=0.5)
     try:
         try:
@@ -113,10 +120,26 @@ def probe_dashboard():
         except OSError:
             return "occupied", None
         try:
-            connection.request("GET", "/")
+            headers = {"Host": f"{host}:{DASHBOARD_PORT}"}
+            connection.request("GET", "/capabilities", headers=headers)
+            response = connection.getresponse()
+            if response.status == 200:
+                payload = response.read(1024)
+                try:
+                    capabilities = json.loads(payload)
+                except ValueError:
+                    capabilities = None
+                if (isinstance(capabilities, dict) and capabilities.get("web") is True
+                        and isinstance(capabilities.get("tui"), bool)):
+                    return "ready", f"http://{host}:{DASHBOARD_PORT}/"
+            elif response.status not in {404, 405}:
+                return "occupied", response.status
+            response.close()
+            connection.close()
+            connection.request("GET", "/", headers=headers)
             response = connection.getresponse()
             if response.status == 200 and b"<title>BUD</title>" in response.read(4096):
-                return "ready", 200
+                return "ready", f"http://{host}:{DASHBOARD_PORT}/"
             return "occupied", response.status
         except (OSError, http.client.HTTPException):
             return "occupied", None
@@ -148,8 +171,8 @@ def connect(proposal):
     current.update(proposal)
 
 
-def dashboard_status():
-    state, response = probe_dashboard()
+def dashboard_status(dashboard=None):
+    state, response = dashboard if dashboard is not None else probe_dashboard()
     owned = process is not None and process.poll() is None
     if state == "ready":
         if owned:
@@ -179,11 +202,13 @@ const statusLine = document.getElementById("connection-status");
 const spinner = document.getElementById("spinner");
 const diagnostics = document.getElementById("ssh-details");
 const target = document.getElementById("dashboard");
+const deadline = Date.now() + 25000;
 async function poll() {
   try {
     const response = await fetch("/status", {cache: "no-store"});
     if (!response.ok) throw new Error();
     const status = await response.json();
+    if (status.dashboard) target.href = status.dashboard;
     statusLine.textContent = status.message;
     spinner.hidden = !["ssh", "dashboard", "ready"].includes(status.stage);
     diagnostics.hidden = !status.details || status.stage === "ready";
@@ -196,6 +221,11 @@ async function poll() {
     if (spinner.hidden) return;
   } catch {
     statusLine.textContent = "Waiting for the local BUD connector to respond…";
+  }
+  if (Date.now() >= deadline) {
+    spinner.hidden = true;
+    statusLine.textContent += " Use Check connection to try again.";
+    return;
   }
   setTimeout(poll, 800);
 }
@@ -217,7 +247,9 @@ class ConnectionUI(BaseHTTPRequestHandler):
             for name, label in [("host", "VPS address"), ("user", "SSH user"),
                                 ("port", "SSH port"), ("key", "Private key path (optional)")]
         )
-        stage, connection_status = dashboard_status()
+        dashboard = probe_dashboard()
+        stage, connection_status = dashboard_status(dashboard)
+        destination = dashboard[1] if stage == "ready" else DASHBOARD
         diagnostics = html.escape("\n".join(ssh_errors.copy()))
         spinner_hidden = "" if redirect and stage in {"ssh", "dashboard", "ready"} else "hidden"
         details_hidden = "hidden" if not diagnostics or stage == "ready" else ""
@@ -242,7 +274,7 @@ a{{color:#fff;margin-right:12px}}pre{{white-space:pre-wrap;overflow-wrap:anywher
 <button name="action" value="disconnect">Disconnect</button></form>
 <div class="status" role="status"><span id="spinner" aria-hidden="true" {spinner_hidden}></span>
 <span id="connection-status">{html.escape(message or connection_status)}</span></div>
-<a id="dashboard" href="{DASHBOARD}" {target_hidden}>Open BUD</a><a href="/">Check connection</a>
+<a id="dashboard" href="{destination}" {target_hidden}>Open BUD</a><a href="/">Check connection</a>
 <details id="ssh-details" {details_hidden}><summary>SSH details</summary><pre>{diagnostics}</pre></details>
 </html>"""
         self.send_response(status)
@@ -253,17 +285,26 @@ a{{color:#fff;margin-right:12px}}pre{{white-space:pre-wrap;overflow-wrap:anywher
         self.wfile.write(page.encode())
 
     def do_GET(self):
-        if self.headers.get("Host") != HOST:
+        if self.headers.get("Host") not in CONNECTOR_HOSTS:
             return self.send_error(403)
         if self.path == "/":
+            state, destination = probe_dashboard()
+            if state == "ready":
+                self.send_response(303)
+                self.send_header("Location", destination)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
             return self.answer(200)
         if self.path == "/settings":
             return self.answer(200, redirect=False)
         if self.path == "/connect.js":
             body, content_type = CONNECT_SCRIPT, "text/javascript; charset=utf-8"
         elif self.path == "/status":
-            stage, message = dashboard_status()
-            body = json.dumps({"stage": stage, "message": message, "details": "\n".join(ssh_errors.copy())})
+            dashboard = probe_dashboard()
+            stage, message = dashboard_status(dashboard)
+            body = json.dumps({"stage": stage, "message": message, "details": "\n".join(ssh_errors.copy()),
+                               "dashboard": dashboard[1] if stage == "ready" else None})
             content_type = "application/json; charset=utf-8"
         else:
             return self.send_error(404)
@@ -276,7 +317,8 @@ a{{color:#fff;margin-right:12px}}pre{{white-space:pre-wrap;overflow-wrap:anywher
 
 
     def do_POST(self):
-        if self.headers.get("Host") != HOST or self.headers.get("Origin") != ORIGIN or self.path != "/":
+        host = self.headers.get("Host")
+        if host not in CONNECTOR_HOSTS or self.headers.get("Origin") != "http://" + host or self.path != "/":
             return self.send_error(403)
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -329,7 +371,7 @@ if __name__ == "__main__":
                     connect(current.copy())
                 except (ValueError, OSError) as error:
                     print(f"Automatic SSH connection could not start: {error}", file=sys.stderr)
-            print(f"BUD connection settings at {ORIGIN}", flush=True)
+            print(f"BUD connection settings at http://{HOST}", flush=True)
             server.serve_forever()
     except KeyboardInterrupt:
         pass

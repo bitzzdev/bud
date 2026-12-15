@@ -4,6 +4,8 @@ const settingStatus = (message) => { el("settings-status").textContent = message
 function providerFields() {
   const provider = preferences.providers.find(p => p.id === el("settings-provider").value);
   el("settings-base").value = provider.base;
+  el("settings-wire").value = provider.wire_api || "auto";
+  el("settings-wire-field").hidden = !setup.agent_runtime;
   el("settings-key").value = "";
   el("settings-key").disabled = !preferences.can_save_keys;
   el("settings-key").placeholder = provider.has_key ? "Configured · enter to replace" : "No key set";
@@ -35,7 +37,7 @@ dialog.addEventListener("close", () => { el("settings-key").value = ""; });
 el("settings-provider").addEventListener("change", providerFields);
 el("provider-settings").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const input = {base:el("settings-base").value};
+  const input = {base:el("settings-base").value, wire_api:el("settings-wire").value};
   if (el("settings-clear-key").checked) input.api_key = "";
   else if (el("settings-key").value) input.api_key = el("settings-key").value;
   try {

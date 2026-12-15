@@ -199,6 +199,8 @@ pub async fn serve(
         .route("/api/runtime/skills", get(agent_runtime_skills))
         .route("/api/runtime/files", get(agent_runtime_files))
         .route("/api/runtime/config", post(configure_agent_runtime))
+        .route("/api/runtime/provider/{provider}/{operation}", post(runtime_provider))
+        .route("/api/runtime/provider/{provider}/chat/completions", post(runtime_chat))
         .route("/api/models/{provider}", get(models))
         .route("/api/runs", get(runs).post(create))
         .route("/api/runs/{id}", get(detail))
@@ -220,6 +222,7 @@ pub async fn serve(
         .route("/api/settings/{provider}", post(save_provider))
         .route("/api/providers", post(create_provider))
         .route("/api/workspaces", get(workspaces))
+        .route("/api/workspaces/recent", get(recent_workspaces))
         .route("/api/inbox", get(inbox))
         .route("/api/inbox/{id}/read", post(mark_notification_read))
         .route("/api/push/public-key", get(push_public_key))
@@ -267,6 +270,9 @@ pub(crate) async fn session(db: &tokio_postgres::Client, token: &str) -> Result<
 }
 
 async fn boundary(State(web): State<Web>, request: Request, next: Next) -> Response {
+    if request.uri().path().starts_with("/api/runtime/provider/") {
+        return next.run(request).await;
+    }
     let headers = request.headers();
     let origin = &web.app.config.origin;
     let expected_host = origin.split_once("://").map(|(_, host)| host);
@@ -424,6 +430,28 @@ async fn setup(State(web): State<Web>) -> Json<Value> {
         "providers":config.providers.iter().map(|p|json!({"id":p.id,"name":p.name})).collect::<Vec<_>>(),
         "agent_runtime":config.agent_runtime.is_some(),"terminal":crate::terminal::available(&web.app),"native":config.native.is_some(),"codex":config.codex.is_some(),"openai":config.openai_worker.is_some()
     }))
+}
+
+async fn runtime_chat(
+    State(web): State<Web>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    crate::agent_runtime::models::forward(&web.app, &provider, "chat/completions", &headers, body)
+        .await
+}
+
+async fn runtime_provider(
+    State(web): State<Web>,
+    Path((provider, operation)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if operation != "responses" {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    crate::agent_runtime::models::forward(&web.app, &provider, &operation, &headers, body).await
 }
 
 async fn models(State(web): State<Web>, Path(id): Path<String>) -> Api {
@@ -913,7 +941,7 @@ async fn get_settings(State(web): State<Web>) -> Api {
                     .key_env
                     .as_ref()
                     .is_some_and(|name| std::env::var_os(name).is_some()));
-        providers.push(json!({"id":preset.id,"name":preset.name,"base":base,"has_key":has_key,"effort_format":settings::effort_format(app, &preset.id).await.map_err(unavailable)?}));
+        providers.push(json!({"id":preset.id,"name":preset.name,"base":base,"has_key":has_key,"effort_format":settings::effort_format(app, &preset.id).await.map_err(unavailable)?,"wire_api":settings::wire_api(app, &preset.id).await.map_err(unavailable)?}));
     }
     let row = app
         .db
@@ -1220,6 +1248,7 @@ async fn create_provider(State(web): State<Web>, Json(input): Json<NewProvider>)
         settings::ProviderUpdate {
             base: input.base,
             api_key: input.api_key,
+            wire_api: None,
         },
         &input.effort_format,
     )
@@ -1234,6 +1263,27 @@ struct WorkspaceQuery {
     path: String,
     #[serde(default)]
     search: String,
+}
+
+async fn recent_workspaces(State(web): State<Web>) -> Api {
+    let rows = web
+        .app
+        .db
+        .query(
+            "SELECT project FROM runs WHERE project <> '' GROUP BY project
+             ORDER BY max(created_at) DESC LIMIT 40",
+            &[],
+        )
+        .await
+        .map_err(unavailable)?;
+    let paths = rows
+        .iter()
+        .filter_map(|row| {
+            let path: &str = row.get(0);
+            web.app.config.approved_project(path).ok().flatten()
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({"workspaces": paths})))
 }
 
 async fn workspaces(State(web): State<Web>, Query(input): Query<WorkspaceQuery>) -> Api {

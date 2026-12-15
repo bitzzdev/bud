@@ -66,6 +66,8 @@ async function signedIn() {
   el("runtime-skill-picker").hidden = !setup.agent_runtime;
   el("runtime-config").hidden = !setup.agent_runtime;
   el("browse-workspace").hidden = !settings.projects;
+  el("recent-workspace-field").hidden = !settings.projects;
+  if (settings.projects) loadRecentWorkspaces().catch(() => {});
   el("free").checked = el("provider").value === "kilo" && !settings.model;
   newRun(false);
   const id = new URL(location.href).searchParams.get("run");
@@ -321,6 +323,7 @@ async function viewRun(id) {
   el("welcome").hidden = true;
   el("starters").hidden = true;
   el("run-options").hidden = true;
+  el("recent-workspace-field").hidden = true;
   for (const field of el("run-options").querySelectorAll("input")) field.disabled = true;
   el("pick-model").hidden = true;
   el("thread").hidden = false;
@@ -396,6 +399,9 @@ function newRun(clearUrl = true) {
   el("starters").hidden = false;
   el("pick-model").hidden = false;
   el("run-options").hidden = false;
+  el("run-options").open = false;
+  el("recent-workspace-field").hidden = el("project-field").hidden;
+  if (!el("project-field").hidden) loadRecentWorkspaces().catch(() => {});
   for (const field of el("run-options").querySelectorAll("input")) field.disabled = false;
   el("run-working").hidden = true;
   el("approval").hidden = true;
@@ -605,6 +611,38 @@ el("launch-form").addEventListener("submit", async event => {
   }
 });
 
+let recentWorkspaces = [];
+let recentWorkspaceRequest = 0;
+function renderRecentWorkspaces() {
+  const select = el("recent-workspaces");
+  const current = el("project").value.trim();
+  const paths = current && !recentWorkspaces.includes(current)
+    ? [current, ...recentWorkspaces] : recentWorkspaces;
+  select.replaceChildren(new Option("Workspace", ""));
+  for (const path of paths) {
+    const option = new Option(path, path);
+    option.title = path;
+    select.append(option);
+  }
+  select.value = current;
+  select.title = current || "Recent workspaces";
+}
+async function loadRecentWorkspaces() {
+  const generation = ++recentWorkspaceRequest;
+  const result = await api("workspaces/recent");
+  if (generation !== recentWorkspaceRequest) return;
+  recentWorkspaces = result.workspaces;
+  renderRecentWorkspaces();
+}
+el("recent-workspaces").addEventListener("change", () => {
+  el("project").value = el("recent-workspaces").value;
+  el("run-options").open = false;
+  clearRuntimeSkills();
+  hidePromptTags();
+  renderRecentWorkspaces();
+});
+el("project").addEventListener("change", renderRecentWorkspaces);
+
 let currentFolder;
 let parentFolder;
 let browseSequence = 0;
@@ -657,6 +695,8 @@ el("workspace-up").addEventListener("click", () => {
 });
 el("select-workspace").addEventListener("click", () => {
   if (currentFolder) el("project").value = currentFolder;
+  clearRuntimeSkills();
+  renderRecentWorkspaces();
   el("workspace-picker").close();
 });
 

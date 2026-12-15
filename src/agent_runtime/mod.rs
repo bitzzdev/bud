@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 mod client;
+pub(crate) mod models;
 pub mod references;
 pub use client::{password, ready};
 use client::{read, request};
@@ -144,21 +145,27 @@ pub async fn run(
 ) -> Result<String, String> {
     let directory =
         project(app, path)?.ok_or("Select a project inside the configured BUD Agent root")?;
+    let variant: String = app
+        .db
+        .query_one("SELECT effort FROM runs WHERE id=$1", &[&id])
+        .await
+        .map_err(|_| "Could not read run model effort")?
+        .get(0);
+    let (selected, managed) = models::resolve(app, &directory, provider, model, &variant).await?;
     let existing = session(app, id).await?;
     let session = if let Some(session) = existing {
+        if managed {
+            request(
+                app,
+                reqwest::Method::POST,
+                &format!("/api/session/{session}/model"),
+                Some(json!({"model": selected})),
+            )
+            .await?;
+        }
         session
     } else {
         let title: String = prompt.chars().take(80).collect();
-        let variant: String = app
-            .db
-            .query_one("SELECT effort FROM runs WHERE id=$1", &[&id])
-            .await
-            .map_err(|_| "Could not read run model effort")?
-            .get(0);
-        let mut selected = json!({"providerID": provider, "id": model});
-        if !variant.is_empty() {
-            selected["variant"] = json!(variant);
-        }
         let result = read(
             request(
                 app,
@@ -312,10 +319,17 @@ fn can_use_default(turn: &[Value]) -> bool {
             .any(|part| part["type"] == "tool" || part["type"] == "text")
 }
 
-async fn configured_default(
-    app: &App,
-    directory: &std::path::Path,
-) -> Result<Option<Value>, String> {
+async fn configured_default(app: &App, directory: &std::path::Path) -> Result<Option<Value>, String> {
+    let documents = config_documents(app, directory).await?;
+    Ok(documents.iter().rev().find_map(|document| {
+        if document["type"] != "document" {
+            return None;
+        }
+        default_model_ref(&document["info"]["model"])
+    }))
+}
+
+async fn config_documents(app: &App, directory: &std::path::Path) -> Result<Vec<Value>, String> {
     let query = reqwest::Url::parse_with_params(
         "http://127.0.0.1/api/config",
         [("location[directory]", directory.to_string_lossy())],
@@ -323,15 +337,10 @@ async fn configured_default(
     .map_err(|_| "Invalid workspace directory")?;
     let endpoint = format!("/api/config?{}", query.query().unwrap_or_default());
     let documents = read(request(app, reqwest::Method::GET, &endpoint, None).await?).await?;
-    let documents = documents
+    documents
         .as_array()
-        .ok_or("BUD Agent did not return its configuration")?;
-    Ok(documents.iter().rev().find_map(|document| {
-        if document["type"] != "document" {
-            return None;
-        }
-        default_model_ref(&document["info"]["model"])
-    }))
+        .cloned()
+        .ok_or_else(|| "BUD Agent did not return its configuration".into())
 }
 
 fn default_model_ref(setting: &Value) -> Option<Value> {

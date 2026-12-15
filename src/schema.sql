@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS provider_settings (
     base text NOT NULL,
     encrypted_key text
 );
+ALTER TABLE provider_settings ADD COLUMN IF NOT EXISTS wire_api text NOT NULL DEFAULT 'auto';
 CREATE TABLE IF NOT EXISTS preferences (
     singleton boolean PRIMARY KEY CHECK (singleton),
     provider text NOT NULL,

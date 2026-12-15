@@ -16,9 +16,12 @@ const {chromium} = require("playwright");
   try {
     const mode = process.argv[2];
     if (mode === "reuse") {
-      await page.goto("http://127.0.0.1:3211/");
-      await page.waitForURL("http://127.0.0.1:3210/", {timeout:10000});
-      assert.equal(await page.title(), "BUD");
+      const context = await browser.newContext({javaScriptEnabled:false});
+      const connector = await context.newPage();
+      await connector.goto("http://127.0.0.1:3211/");
+      await connector.waitForURL("http://127.0.0.1:3210/", {timeout:10000});
+      assert.equal(await connector.title(), "BUD");
+      await context.close();
       return;
     }
     if (mode === "connect") {
@@ -36,7 +39,7 @@ const {chromium} = require("playwright");
       await page.locator("#email").fill("fixture@example.test");
       await page.locator("#password").fill("fixture-bud-password");
       await page.getByRole("button", {name:"Sign in"}).click();
-      await page.getByText("Project & attachments").click();
+      await page.locator("#run-options summary").click();
       await page.locator("#project").fill(BUD_FIXTURE_PROJECT);
       await page.getByRole("button", {name:"Browse VPS"}).click();
       await page.getByRole("button", {name:"Use this folder"}).click();

@@ -12,6 +12,7 @@ use serde::Deserialize;
 pub struct ProviderUpdate {
     pub base: String,
     pub api_key: Option<String>,
+    pub wire_api: Option<String>,
 }
 
 fn cipher() -> Result<Aes256Gcm, String> {
@@ -83,14 +84,30 @@ pub async fn save(app: &App, id: &str, update: ProviderUpdate) -> Result<(), Str
     provider.base = provider_base(id, update.base.trim().trim_end_matches('/')).to_owned();
     provider.endpoint("models")?;
     let encrypted = encrypted_key(id, update.api_key)?;
+    if update
+        .wire_api
+        .as_deref()
+        .is_some_and(|mode| !["auto", "chat", "responses"].contains(&mode))
+    {
+        return Err("Choose Automatic, Chat Completions, or Responses".into());
+    }
     app.db.execute(
-        "INSERT INTO provider_settings (id,base,encrypted_key) VALUES ($1,$2,$3)
-         ON CONFLICT(id) DO UPDATE SET base=EXCLUDED.base, encrypted_key=CASE
+        "INSERT INTO provider_settings (id,base,encrypted_key,wire_api) VALUES ($1,$2,$3,COALESCE($4,'auto'))
+         ON CONFLICT(id) DO UPDATE SET base=EXCLUDED.base,
+         wire_api=COALESCE($4,provider_settings.wire_api), encrypted_key=CASE
          WHEN EXCLUDED.encrypted_key IS NOT NULL THEN EXCLUDED.encrypted_key
          WHEN provider_settings.base<>EXCLUDED.base THEN '' ELSE provider_settings.encrypted_key END",
-         &[&id,&provider.base,&encrypted]
+         &[&id,&provider.base,&encrypted,&update.wire_api]
     ).await.map_err(|_| "Could not save provider settings")?;
     Ok(())
+}
+
+pub async fn wire_api(app: &App, id: &str) -> Result<String, tokio_postgres::Error> {
+    let row = app
+        .db
+        .query_opt("SELECT wire_api FROM provider_settings WHERE id=$1", &[&id])
+        .await?;
+    Ok(row.map(|row| row.get(0)).unwrap_or_else(|| "auto".into()))
 }
 
 pub async fn worker(app: &App) -> Result<Option<(String, String)>, String> {
