@@ -66,8 +66,6 @@ async function signedIn() {
   el("runtime-skill-picker").hidden = !setup.agent_runtime;
   el("runtime-config").hidden = !setup.agent_runtime;
   el("browse-workspace").hidden = !settings.projects;
-  el("recent-workspace-field").hidden = !settings.projects;
-  if (settings.projects) loadRecentWorkspaces().catch(() => {});
   el("free").checked = el("provider").value === "kilo" && !settings.model;
   newRun(false);
   const id = new URL(location.href).searchParams.get("run");

@@ -45,7 +45,8 @@ pub(super) async fn resolve(
     let wire_api = settings::wire_api(app, provider_id)
         .await
         .map_err(|_| "Could not read provider API format")?;
-    let digest = Sha256::digest(format!("{provider_id}\0{model}\0{wire_api}"));
+    let token = bridge_key(provider_id, model)?;
+    let digest = Sha256::digest(format!("{provider_id}\0{model}\0{wire_api}\0{token}"));
     let managed = format!("bud-{}", hex::encode(&digest[..12]));
     if configured(&managed).is_some() {
         return Ok((json!({"providerID": managed, "id": model}), true));
@@ -103,7 +104,7 @@ pub(super) async fn resolve(
             (managed.clone()): {
                 "name": provider.name,
                 "package": package,
-                "settings": {"baseURL": base, "apiKey": bridge_key(provider_id, model)?},
+                "settings": {"baseURL": base, "apiKey": token},
                 "models": {(model): metadata}
             }
         }}),

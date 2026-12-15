@@ -39,7 +39,7 @@ const {chromium} = require("playwright");
       await page.locator("#email").fill("fixture@example.test");
       await page.locator("#password").fill("fixture-bud-password");
       await page.getByRole("button", {name:"Sign in"}).click();
-      await page.locator("#run-options summary").click();
+      await page.locator("#run-options > summary").click();
       await page.locator("#project").fill(BUD_FIXTURE_PROJECT);
       await page.getByRole("button", {name:"Browse VPS"}).click();
       await page.getByRole("button", {name:"Use this folder"}).click();
@@ -137,6 +137,9 @@ const {chromium} = require("playwright");
     await page.goto("http://127.0.0.1:3210/?run=" + codex.id);
     await page.getByText("Verification passed.", {exact:true}).waitFor();
     await page.getByText("Codex fixture finished.", {exact:true}).last().waitFor();
+    await page.goto("http://127.0.0.1:3210/");
+    await page.locator("#recent-workspaces").selectOption(process.env.BUD_FIXTURE_PROJECT);
+    assert.equal(await page.locator("#project").inputValue(), process.env.BUD_FIXTURE_PROJECT);
   } catch (error) {
     if (pageErrors.length) console.error("Page errors:", pageErrors.join("\n"));
     console.error(await page.locator("body").innerText({timeout:3000}).catch(() => ""));
