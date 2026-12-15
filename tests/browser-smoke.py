@@ -124,6 +124,12 @@ touch codex-marker
 printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Codex fixture finished."}}'
 """)
     codex.chmod(0o700)
+    sandbox_logs = root / "codex-sandbox.log"
+    sandbox = root / "codex-sandbox"
+    sandbox.write_text(f'''#!/bin/bash
+exec /usr/bin/bwrap "$@" 2>>{sandbox_logs}
+''')
+    sandbox.chmod(0o700)
     codex_home = root / "codex-home"
     codex_home.mkdir()
     config = root / "desk.toml"
@@ -139,7 +145,7 @@ base="http://127.0.0.1:{model.server_port}/v1"
 bubblewrap="/usr/bin/bwrap"
 [codex]
 binary="{codex}"
-bubblewrap="/usr/bin/bwrap"
+bubblewrap="{sandbox}"
 codex_home="{codex_home}"
 path="/usr/bin:/bin"
 desktop=false
@@ -213,6 +219,8 @@ ThreadingHTTPServer(('127.0.0.1', 3210), Tunnel).serve_forever()
         processes.append(start(env, BINARY, "worker"))
         subprocess.run(["node", ROOT / "tests/browser-smoke.cjs", "run"], env=env, check=True)
     finally:
+        if sandbox_logs.exists():
+            print(sandbox_logs.read_text(), flush=True)
         for process in processes:
             if process.poll() is None:
                 process.send_signal(signal.SIGINT if process is processes[0] else signal.SIGTERM)

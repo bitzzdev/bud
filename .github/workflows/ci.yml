@@ -24,6 +24,11 @@ jobs:
       - name: Test browser follow-ups and delayed SSH connection
         run: |
           sudo apt-get install -y bubblewrap
+          if ! /usr/bin/bwrap --unshare-all --ro-bind / / /usr/bin/true; then
+            # GitHub's disposable Ubuntu runner may block unprivileged user namespaces.
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            /usr/bin/bwrap --unshare-all --ro-bind / / /usr/bin/true
+          fi
           dependencies=$(mktemp -d)
           npm install --prefix "$dependencies" playwright@1.57.0
           "$dependencies/node_modules/.bin/playwright" install --with-deps chromium
