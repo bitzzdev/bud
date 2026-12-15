@@ -9,17 +9,30 @@ root=${BUD_HOME:-"$HOME/.local/share/bud"}
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
-staging=0
-case "$#" in
-    0) ;;
-    1) [[ $1 == --staging ]] || die "Usage: bash setup-vps.sh [--staging]"; staging=1 ;;
-    *) die "Usage: bash setup-vps.sh [--staging]" ;;
-esac
-if [[ $# == 0 && ! -v BUD_VERSION && ! -v BUD_RELEASE_DIR ]] && command -v git >/dev/null; then
-    if [[ $(git -C "$here" symbolic-ref --quiet --short HEAD 2>/dev/null || true) == pre-prod ]]; then
-        staging=1
-    fi
+channel=
+checkout_branch=
+if command -v git >/dev/null; then
+    checkout_branch=$(git -C "$here" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
 fi
+case "$#" in
+    0)
+        if [[ ! -v BUD_VERSION && ! -v BUD_RELEASE_DIR ]]; then
+            case "$checkout_branch" in
+                dev|pre-prod) channel=$checkout_branch ;;
+                '')
+                    if command -v git >/dev/null; then
+                        tag=$(git -C "$here" describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null || true)
+                        version=${tag:-latest}
+                    fi ;;
+            esac
+        fi ;;
+    1)
+        [[ $1 == --staging ]] || die 'Usage: bash setup-vps.sh [--staging]'
+        [[ ! -v BUD_VERSION && ! -v BUD_RELEASE_DIR ]] || die 'Unset BUD_VERSION and BUD_RELEASE_DIR to install a branch release.'
+        channel=pre-prod
+        if [[ $checkout_branch == dev ]]; then channel=dev; fi ;;
+    *) die 'Usage: bash setup-vps.sh [--staging]' ;;
+esac
 [[ $(uname -s) == Linux ]] || die 'The VPS installer requires Linux.'
 case $(uname -m) in
     x86_64|amd64) arch=x86_64 ;;
@@ -52,41 +65,16 @@ chmod 700 "$root"
 scratch=$(mktemp -d)
 trap 'find "$scratch" -depth -delete' EXIT
 
-download_staging() {
-    [[ $arch == x86_64 || $arch == aarch64 ]] || die 'Staging requires Linux x86-64 or ARM64.'
-    [[ ! -v BUD_VERSION && ! -v BUD_RELEASE_DIR ]] || die 'Unset BUD_VERSION and BUD_RELEASE_DIR to install staging.'
-    command -v git >/dev/null || die 'Install Git to use a staging checkout.'
-    command -v gh >/dev/null || die 'Install GitHub CLI and run gh auth login to install staging.'
-    gh auth status >/dev/null 2>&1 || die 'Run gh auth login to download staging builds.'
-    local revision binary_run runtime_run
+channel_tag=
+if [[ -n $channel ]]; then
+    command -v git >/dev/null || die 'Install Git to use a branch checkout.'
     revision=$(git -C "$here" rev-parse --verify HEAD 2>/dev/null) ||
-        die 'Run the staging installer from a BUD Git checkout.'
+        die 'Run the branch installer from a BUD Git checkout.'
     version="v$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$here/Cargo.toml" | head -n 1)"
     [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] ||
-        die 'Cannot read the staging version from Cargo.toml.'
-    binary_run=$(gh run list --repo "$repo" --workflow release.yml --event push \
-        --commit "$revision" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty') ||
-        die 'Could not look up the staging binary build.'
-    runtime_run=$(gh run list --repo "$repo" --workflow ci.yml --event push \
-        --commit "$revision" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty') ||
-        die 'Could not look up the staging runtime build.'
-    [[ $binary_run =~ ^[0-9]+$ && $runtime_run =~ ^[0-9]+$ ]] ||
-        die "No successful binary and runtime builds for $revision. Wait for GitHub Actions or check out a verified pre-prod commit."
-
-    BUD_RELEASE_DIR="$scratch/staging"
-    mkdir -p "$BUD_RELEASE_DIR"
-    printf 'Downloading BUD staging binaries for %.12s (%s).\n' "$revision" "$arch"
-    gh run download "$binary_run" --repo "$repo" --name "release-$arch" --dir "$BUD_RELEASE_DIR" ||
-        die 'Could not download the staging binary artifact.'
-    gh run download "$runtime_run" --repo "$repo" --name "runtime-$arch" --dir "$BUD_RELEASE_DIR" ||
-        die 'Could not download the staging runtime artifact.'
-    [[ -f "$BUD_RELEASE_DIR/bud-linux-$arch.tar.gz" &&
-       -f "$BUD_RELEASE_DIR/bud-agent-linux-$arch.tar.gz" ]] ||
-        die 'Staging artifacts did not contain both required archives.'
-}
-
-if [[ $staging == 1 ]]; then
-    download_staging
+        die 'Cannot read the branch version from Cargo.toml.'
+    channel_tag="$channel-$revision"
+    printf 'Downloading BUD %s binaries for %.12s (%s).\n' "$channel" "$revision" "$arch"
 fi
 
 download_asset() {
@@ -96,13 +84,13 @@ download_asset() {
         cp -- "$BUD_RELEASE_DIR/$file" "$scratch/$file"
         return
     fi
-    if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
+    if [[ -z $channel_tag ]] && command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
         local args=()
         [[ $version == latest ]] || args+=("$version")
         gh release download "${args[@]}" --repo "$repo" --pattern "$file" --output "$scratch/$file" 2>"$scratch/gh-error" && return
     fi
-    local location=$version code
-    if [[ $version == latest ]]; then location=latest/download; else location="download/$version"; fi
+    local ref=${channel_tag:-$version} location code
+    if [[ $ref == latest ]]; then location=latest/download; else location="download/$ref"; fi
     code=$(curl -sSL --proto '=https' -w '%{http_code}' -o "$scratch/$file" "https://github.com/$repo/releases/$location/$file") || return 1
     [[ $code == 200 ]] && return 0
     if [[ $code == 404 ]]; then return 4; fi
@@ -136,8 +124,8 @@ install_release() {
         fi
     done
     release_version=$(tar -xOzf "$scratch/$archive" bud-version 2>/dev/null) || release_version=
-    if [[ $staging == 1 && v$release_version != "$version" ]]; then
-        die "Staging archive version does not match $version."
+    if [[ -n $channel_tag && v$release_version != "$version" ]]; then
+        die "Branch archive version does not match $version."
     fi
     if [[ $version == latest ]]; then
         local lowest
@@ -187,8 +175,11 @@ if install_release; then
 else
     result=$?
     [[ $result == 4 ]] || die 'Release download failed. Check GitHub authentication or connectivity.'
-    if [[ $staging == 1 || $build_from_source != 1 ]]; then
-        die "No compatible BUD release asset for ${arch:-$(uname -m)} ($version). For this private repository, check gh auth status and repository access. Set BUD_BUILD_FROM_SOURCE=1 to allow a source build."
+    if [[ -n $channel_tag ]]; then
+        die "No public BUD release for $channel_tag on ${arch:-$(uname -m)}. Check the branch CI run before retrying."
+    fi
+    if [[ $build_from_source != 1 ]]; then
+        die "No compatible BUD release asset for ${arch:-$(uname -m)} ($version). Set BUD_BUILD_FROM_SOURCE=1 to allow a source build."
     fi
     printf 'Matching release unavailable. Building from source.\n'
     build_source

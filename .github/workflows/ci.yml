@@ -1,7 +1,7 @@
 name: BUD CI
 on:
   push:
-    branches: ['**']
+    branches: ['**', '!dev', '!pre-prod']
   pull_request:
   workflow_call:
 permissions:

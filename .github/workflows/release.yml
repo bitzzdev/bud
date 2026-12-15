@@ -1,14 +1,13 @@
 name: BUD release binaries
 on:
   push:
-    branches: [dev]
+    branches: [dev, pre-prod]
     tags: ['v*.*.*']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   verify-release:
-    if: startsWith(github.ref, 'refs/tags/')
     uses: ./.github/workflows/ci.yml
   build:
     timeout-minutes: 25
@@ -132,7 +131,7 @@ jobs:
           name: release-${{ matrix.arch }}
           path: dist/
   publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'push'
     needs: [build, verify-release]
     runs-on: ubuntu-latest
     permissions:
@@ -155,7 +154,7 @@ jobs:
         run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' release-source/Cargo.toml | head -1)
-          test "$GITHUB_REF_NAME" = "v$version"
+          if [[ $GITHUB_REF_TYPE == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
           cd dist
           for arch in x86_64 aarch64 i686 armv7 armv5te powerpc powerpc64 powerpc64le riscv64 s390x sparc64; do
             sha256sum -c "bud-linux-$arch.tar.gz.sha256"
@@ -166,6 +165,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          args=()
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${args[@]}" dist/*
+          set -euo pipefail
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            tag=$GITHUB_REF_NAME
+            args=(--verify-tag --generate-notes)
+            if [[ $tag == *-* ]]; then args+=(--prerelease --latest=false); fi
+          else
+            tag="$GITHUB_REF_NAME-$GITHUB_SHA"
+            args=(--target "$GITHUB_SHA" --title "BUD $GITHUB_REF_NAME ${GITHUB_SHA:0:12}" --prerelease --latest=false)
+            args+=(--notes "Verified $GITHUB_REF_NAME build for $GITHUB_SHA.")
+          fi
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" "${args[@]}" dist/*
+          fi
+          printf 'BUD_DOWNLOAD_TAG=%s\n' "$tag" >> "$GITHUB_ENV"
+      - name: Verify anonymous release downloads
+        run: |
+          set -euo pipefail
+          mkdir anonymous
+          cd anonymous
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$BUD_DOWNLOAD_TAG"
+          for arch in x86_64 aarch64; do
+            for prefix in bud bud-agent; do
+              archive="$prefix-linux-$arch.tar.gz"
+              curl --fail --silent --show-error --location --proto '=https' --retry 4 --retry-all-errors -O "$url/$archive"
+              curl --fail --silent --show-error --location --proto '=https' --retry 4 --retry-all-errors -O "$url/$archive.sha256"
+              sha256sum --check "$archive.sha256"
+            done
+          done
