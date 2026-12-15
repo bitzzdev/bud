@@ -9,6 +9,17 @@ root=${BUD_HOME:-"$HOME/.local/share/bud"}
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
+staging=0
+case "$#" in
+    0) ;;
+    1) [[ $1 == --staging ]] || die "Usage: bash setup-vps.sh [--staging]"; staging=1 ;;
+    *) die "Usage: bash setup-vps.sh [--staging]" ;;
+esac
+if [[ $# == 0 && ! -v BUD_VERSION && ! -v BUD_RELEASE_DIR ]] && command -v git >/dev/null; then
+    if [[ $(git -C "$here" symbolic-ref --quiet --short HEAD 2>/dev/null || true) == pre-prod ]]; then
+        staging=1
+    fi
+fi
 [[ $(uname -s) == Linux ]] || die 'The VPS installer requires Linux.'
 case $(uname -m) in
     x86_64|amd64) arch=x86_64 ;;
@@ -40,6 +51,43 @@ root=$(cd -- "$root" && pwd -P)
 chmod 700 "$root"
 scratch=$(mktemp -d)
 trap 'find "$scratch" -depth -delete' EXIT
+
+download_staging() {
+    [[ $arch == x86_64 || $arch == aarch64 ]] || die 'Staging requires Linux x86-64 or ARM64.'
+    [[ ! -v BUD_VERSION && ! -v BUD_RELEASE_DIR ]] || die 'Unset BUD_VERSION and BUD_RELEASE_DIR to install staging.'
+    command -v git >/dev/null || die 'Install Git to use a staging checkout.'
+    command -v gh >/dev/null || die 'Install GitHub CLI and run gh auth login to install staging.'
+    gh auth status >/dev/null 2>&1 || die 'Run gh auth login to download staging builds.'
+    local revision binary_run runtime_run
+    revision=$(git -C "$here" rev-parse --verify HEAD 2>/dev/null) ||
+        die 'Run the staging installer from a BUD Git checkout.'
+    version="v$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$here/Cargo.toml" | head -n 1)"
+    [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] ||
+        die 'Cannot read the staging version from Cargo.toml.'
+    binary_run=$(gh run list --repo "$repo" --workflow release.yml --event push \
+        --commit "$revision" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty') ||
+        die 'Could not look up the staging binary build.'
+    runtime_run=$(gh run list --repo "$repo" --workflow ci.yml --event push \
+        --commit "$revision" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty') ||
+        die 'Could not look up the staging runtime build.'
+    [[ $binary_run =~ ^[0-9]+$ && $runtime_run =~ ^[0-9]+$ ]] ||
+        die "No successful binary and runtime builds for $revision. Wait for GitHub Actions or check out a verified pre-prod commit."
+
+    BUD_RELEASE_DIR="$scratch/staging"
+    mkdir -p "$BUD_RELEASE_DIR"
+    printf 'Downloading BUD staging binaries for %.12s (%s).\n' "$revision" "$arch"
+    gh run download "$binary_run" --repo "$repo" --name "release-$arch" --dir "$BUD_RELEASE_DIR" ||
+        die 'Could not download the staging binary artifact.'
+    gh run download "$runtime_run" --repo "$repo" --name "runtime-$arch" --dir "$BUD_RELEASE_DIR" ||
+        die 'Could not download the staging runtime artifact.'
+    [[ -f "$BUD_RELEASE_DIR/bud-linux-$arch.tar.gz" &&
+       -f "$BUD_RELEASE_DIR/bud-agent-linux-$arch.tar.gz" ]] ||
+        die 'Staging artifacts did not contain both required archives.'
+}
+
+if [[ $staging == 1 ]]; then
+    download_staging
+fi
 
 download_asset() {
     local file=$1
@@ -88,6 +136,9 @@ install_release() {
         fi
     done
     release_version=$(tar -xOzf "$scratch/$archive" bud-version 2>/dev/null) || release_version=
+    if [[ $staging == 1 && v$release_version != "$version" ]]; then
+        die "Staging archive version does not match $version."
+    fi
     if [[ $version == latest ]]; then
         local lowest
         if [[ ! $release_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -136,7 +187,7 @@ if install_release; then
 else
     result=$?
     [[ $result == 4 ]] || die 'Release download failed. Check GitHub authentication or connectivity.'
-    if [[ $build_from_source != 1 ]]; then
+    if [[ $staging == 1 || $build_from_source != 1 ]]; then
         die "No compatible BUD release asset for ${arch:-$(uname -m)} ($version). For this private repository, check gh auth status and repository access. Set BUD_BUILD_FROM_SOURCE=1 to allow a source build."
     fi
     printf 'Matching release unavailable. Building from source.\n'

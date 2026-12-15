@@ -43,6 +43,35 @@ curl -fsS "http://127.0.0.1:$port/" -o /dev/null
 capabilities=$(curl -fsS "http://127.0.0.1:$port/capabilities")
 [[ $capabilities == '{"tui":true,"web":true}' || $capabilities == '{"web":true,"tui":true}' ]]
 config_checksum=$(sha256sum "$BUD_HOME/desk.toml" "$BUD_HOME/managed-agent.env")
-bash setup-vps.sh
+mkdir "$fixture/bin"
+export BUD_FIXTURE_ARCHIVES="$BUD_RELEASE_DIR"
+export BUD_FIXTURE_REVISION
+BUD_FIXTURE_REVISION=$(git rev-parse HEAD)
+cat > "$fixture/bin/gh" <<'GH'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1 $2" in
+    "auth status") ;;
+    "run list")
+        [[ $* == *"--commit $BUD_FIXTURE_REVISION --status success"* ]]
+        case "$*" in
+            *"--workflow release.yml "*) printf '100\n' ;;
+            *"--workflow ci.yml "*) printf '200\n' ;;
+            *) exit 1 ;;
+        esac ;;
+    "run download")
+        arch=$(uname -m)
+        [[ $4 == --repo && $5 == bitzzzdev/bud && $6 == --name && $8 == --dir ]]
+        case "$3 $7" in
+            "100 release-$arch") archive="bud-linux-$arch.tar.gz" ;;
+            "200 runtime-$arch") archive="bud-agent-linux-$arch.tar.gz" ;;
+            *) exit 1 ;;
+        esac
+        cp "$BUD_FIXTURE_ARCHIVES/$archive" "$BUD_FIXTURE_ARCHIVES/$archive.sha256" "$9" ;;
+    *) exit 1 ;;
+esac
+GH
+chmod 700 "$fixture/bin/gh"
+env -u BUD_VERSION -u BUD_RELEASE_DIR PATH="$fixture/bin:$PATH" bash setup-vps.sh --staging
 [[ $config_checksum == "$(sha256sum "$BUD_HOME/desk.toml" "$BUD_HOME/managed-agent.env")" ]]
 curl -fsS "http://127.0.0.1:$port/" -o /dev/null

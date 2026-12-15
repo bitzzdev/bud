@@ -84,6 +84,22 @@ Enter an absolute VPS project path such as `/home/dev/ATY` in the run form. BUD 
 
 ## Setup scripts
 
+To install the verified staging build on Linux x86-64 or ARM64, install
+Git, GitHub CLI, and the VPS dependencies below. Run `gh auth login` once,
+then run the installer as the user who will run BUD.
+
+```bash
+git clone --branch pre-prod https://github.com/bitzzzdev/bud.git
+cd bud
+bash setup-vps.sh
+```
+
+The installer downloads both checked binaries from successful GitHub Actions
+runs for the checkout's exact commit. It verifies their SHA-256 checksums,
+then starts BUD. To update, run `git pull --ff-only` and rerun the installer.
+Use `bash setup-vps.sh --staging` to opt in from another branch at a tested
+commit. Set `BUD_VERSION` to install a tagged release instead.
+
 From a BUD checkout or extracted source archive, run `./setup-vps.sh` on the
 Linux VPS or local Linux machine as the user who will run BUD. Install PostgreSQL
 server tools, tmux, OpenSSL, curl, Python 3, and the standard Linux tar and
